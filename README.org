@@ -2,6 +2,7 @@
   - [[#introduction][Introduction]]
   - [[#background][Background]]
   - [[#basics][Basics]]
+  - [[#layout][Layout]]
 
 ** Introduction
 ** Background
@@ -31,4 +32,12 @@
 
    Enough of that.
 ** Basics
+** Layout
+   As a sub-package, "compute" represents the
+   raw compute math behind MGS, for both 2D and 3D (and beyond?) versions.
+
+   For the 2D and 3D versions, the proper GUI is to be found in gui/2D
+   and gui/3D, respectively.
+
+   This layout is subject to change as this project progresses.
 
