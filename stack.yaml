@@ -40,10 +40,12 @@ packages:
 #   commit: e7b331f14bcffb8367cd58fbfc8b40ec7642100a
 #
 extra-deps:
+  - gui/2D
+  - gui/3D
+  - compute
   - lambdacube-gl-0.5.2.4
   - gi-gtk-4.0.2
   - haskell-gi-base-0.24.3
-
 
 # Override default flag values for local packages and extra-deps
 # flags: {}

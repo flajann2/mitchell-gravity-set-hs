@@ -1,5 +1,5 @@
 name:                mitchell-gravity-set
-version:             0.1.0.0
+version:             0.0.0.0
 github:              "flajann2/mitchell-gravity-set-hs"
 license:             MIT
 author:              "Fred mitchell"
@@ -24,7 +24,7 @@ library:
   source-dirs: src
 
 executables:
-  mitchell-gravity-set-exe:
+  mitchell-gravity-set:
     main:                Main.hs
     source-dirs:         app
     ghc-options:

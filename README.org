@@ -1,4 +1,8 @@
-* Mitchell Gravity Set -- a Haskell implementation of MGS
+* Mitchell Gravity Set -- a Haskell implementation of MGS          :TOC_5_gh:
+  - [[#introduction][Introduction]]
+  - [[#background][Background]]
+  - [[#basics][Basics]]
+
 ** Introduction
 ** Background
    Here we go again.
@@ -27,5 +31,4 @@
 
    Enough of that.
 ** Basics
-
 
