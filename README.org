@@ -1,5 +1,6 @@
-* mitchell-gravity-set
+* Mitchell Gravity Set -- a Haskell implementation of MGS
 ** Introduction
+** Background
    Here we go again.
 
    I had gotten pretty far along with the C++ implementation,

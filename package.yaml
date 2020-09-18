@@ -1,6 +1,6 @@
 name:                mitchell-gravity-set
 version:             0.1.0.0
-github:              "githubuser/mitchell-gravity-set"
+github:              "flajann2/mitchell-gravity-set-hs"
 license:             MIT
 author:              "Fred mitchell"
 maintainer:          "fred.mitchell@gmx.de"
@@ -10,9 +10,8 @@ extra-source-files:
 - README.org
 - ChangeLog.org
 
-# Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis:            Haskell implementation of the Mitchell Gravity Set
+category:            Application
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
