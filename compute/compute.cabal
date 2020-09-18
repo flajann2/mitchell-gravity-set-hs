@@ -4,7 +4,7 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 --
--- hash: 7c60b0966398ddecfe8341875416ab7e85c28646a17a68526d9b137953550d55
+-- hash: f734f5bb988d77f6993eb9b6993c8ef6168e8f97f203c8e44ae1569852f80996
 
 name:           compute
 version:        0.1.0.0
@@ -30,6 +30,7 @@ library
       Compute
       Compute.MarchingTetrahedra
       Compute.MGS
+      Compute.Vector
   other-modules:
       Paths_compute
   hs-source-dirs:
