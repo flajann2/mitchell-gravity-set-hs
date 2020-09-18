@@ -4,22 +4,22 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 --
--- hash: f920aa3b88c83ec9938868e4374bf5292b42dd733000bc13545c0a1e35263ea8
+-- hash: 3a64a2ef9cb92962fa8d8bd96f586adcb6c088ea0b8447901bf9dc1464b5ae7c
 
 name:           mitchell-gravity-set
 version:        0.1.0.0
-description:    Please see the README on GitHub at <https://github.com/githubuser/mitchell-gravity-set#readme>
+description:    Please see the README on GitHub at <https://github.com/githubuser/mitchell-gravity-set-hs#readme>
 homepage:       https://github.com/githubuser/mitchell-gravity-set#readme
 bug-reports:    https://github.com/githubuser/mitchell-gravity-set/issues
-author:         Author name here
-maintainer:     example@example.com
-copyright:      2020 Author name here
-license:        BSD3
+author:         Fred mitchell
+maintainer:     fred.mitchell@gmx.de
+copyright:      2020 Fred Mitchell
+license:        MIT
 license-file:   LICENSE
 build-type:     Simple
 extra-source-files:
-    README.md
-    ChangeLog.md
+    README.org
+    ChangeLog.org
 
 source-repository head
   type: git

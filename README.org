@@ -1,1 +1,30 @@
 * mitchell-gravity-set
+** Introduction
+   Here we go again.
+
+   I had gotten pretty far along with the C++ implementation,
+   but was growing annoyed with still having to deal with the header
+   files, and modules, aside from not being implemented properly,
+   still remains largely unsupported by the toolchains, let alone
+   the fact it remains only implemented partially at the time of 
+   this writing.
+
+   I also started a Rust implementation, but the borrow checker 
+   was becoming too much of a headache, aside from having to do
+   a lot of Boxing and Unwrapping everyhere. UGLY! Besides, Mozilla,
+   creator of Rust, has been jumping into politics way too much for my tastes,
+   and on the wrong side of politics at that. Why would they, as
+   an organization that is fundamentaly apolitical want to align themselves
+   with a political ideology is beyond me.
+
+   So now, I am giving Haskell a try. I think this time it will
+   work and go smoothly. I just want to create fine software, not
+   get involved with politics -- or be associated with an organization
+   that does. Bad enough with Google, as it would be tough to completely
+   ditch them. But at least I don't use them much for development outside
+   of searches for tech information -- which they excell at. 
+
+   Enough of that.
+** Basics
+
+
