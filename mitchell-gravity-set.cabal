@@ -4,10 +4,10 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 --
--- hash: fd6b8681365307472559324aaf9047501394f1664d49264936d7e9c6d51478c4
+-- hash: 017b45bcd2bedcdac961b5a069004333d579cbf97caa3259f4f3c43b51196d60
 
 name:           mitchell-gravity-set
-version:        0.0.0
+version:        0.0.0.0
 synopsis:       Haskell implementation of the Mitchell Gravity Set
 description:    Please see the README on GitHub at <https://github.com/githubuser/mitchell-gravity-set-hs#readme>
 category:       Application

@@ -4,7 +4,7 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 --
--- hash: 3bc82e9a6b5282ab8ee43508c67b1cdcab14f6c8f08b68547a04e84297523bf0
+-- hash: 7c60b0966398ddecfe8341875416ab7e85c28646a17a68526d9b137953550d55
 
 name:           compute
 version:        0.1.0.0
@@ -18,8 +18,8 @@ license:        BSD3
 license-file:   LICENSE
 build-type:     Simple
 extra-source-files:
-    README.md
-    ChangeLog.md
+    README.org
+    ChangeLog.org
 
 source-repository head
   type: git
@@ -27,7 +27,9 @@ source-repository head
 
 library
   exposed-modules:
-      Lib
+      Compute
+      Compute.MarchingTetrahedra
+      Compute.MGS
   other-modules:
       Paths_compute
   hs-source-dirs:

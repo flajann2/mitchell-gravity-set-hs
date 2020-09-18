@@ -4,7 +4,7 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 --
--- hash: be6b704db408ca8e7429f66d7c458304b5f9ace9dea52af4b11d8d46c28e4c81
+-- hash: 53c9c036461a7d3f40850aa8f6164cd96e64424484df860d237f1bb826ad8a3d
 
 name:           2D
 version:        0.1.0.0
@@ -18,8 +18,8 @@ license:        BSD3
 license-file:   LICENSE
 build-type:     Simple
 extra-source-files:
-    README.md
-    ChangeLog.md
+    README.org
+    ChangeLog.org
 
 source-repository head
   type: git
