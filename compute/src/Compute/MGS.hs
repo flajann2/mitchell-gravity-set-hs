@@ -1,4 +1,3 @@
 module Compute.MGS
   (
   ) where
-

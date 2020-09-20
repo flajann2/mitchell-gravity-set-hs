@@ -6,8 +6,3 @@ module Compute
 
 someFunc :: IO ()
 someFunc = putStrLn "someFunc"
-
-
-
-
-
