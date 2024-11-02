@@ -1,79 +1,72 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main where
 
-import qualified Graphics.UI.GLFW as GLFW
-import qualified Graphics.Rendering.OpenGL as GL
-import Control.Monad (unless, when)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Graphics.UI.GLFW as GLFW
+import Graphics.Rendering.OpenGL as GL
+import Control.Monad (unless, void)
+import Data.IORef (newIORef, readIORef, modifyIORef)
 
--- Define vertices for a dodecahedron
-vertices :: [(GL.GLfloat, GL.GLfloat, GL.GLfloat)]
-vertices = [ (x, y, z) | (x, y, z) <- dodecahedronVertices ]
-
--- Define the faces of the dodecahedron using vertex indices
-faces :: [[Int]]
-faces = [ [0, 8, 4, 9, 5], [0, 5, 1, 6, 8], [0, 4, 10, 2, 5], 
-          [1, 5, 9, 3, 6], [2, 10, 3, 9, 4], [3, 7, 11, 1, 6],
-          [2, 3, 10], [4, 8], [5], [1], [7], [11] ]
-
--- Function to create the dodecahedron vertices
-dodecahedronVertices :: [(GL.GLfloat, GL.GLfloat, GL.GLfloat)]
-dodecahedronVertices = [(x / r, y / r, z / r) | (x,y,z) <- [
-    (1.0 ,1.0 ,1.0), (-1.0 ,1.0 ,1.0), (-1.0 ,-1.0 ,1.0), (1.0 ,-1.0 ,1.0),
-    (0.0 ,1.61803398875 ,0.0), (0.0 ,-1.61803398875 ,0.0), 
-    (1.61803398875 ,0.0 ,0.0), (-1.61803398875 ,0.0 ,0.0),
-    (0.0 ,0.0 ,1.61803398875), (0.0 ,0.0 ,-1.61803398875)]
-    ]
-    where r = sqrt(3)
-
--- Function to draw the dodecahedron
+-- Function to create a dodecahedron
 drawDodecahedron :: IO ()
 drawDodecahedron = do
-    GL.preservingMatrix $ do
-        GL.rotate   angle $ GL.Vector3 (1 :: GL.GLfloat) (1 :: GL.GLfloat) (1 :: GL.GLfloat)
-        GL.renderPrimitive GL.Polygon $ mapM_ drawFace faces
-
--- Function to draw each face of the dodecahedron
-drawFace :: [Int] -> IO ()
-drawFace faceIndices = do
-    let faceVertices = map (\i -> vertices !! i) faceIndices
-    mapM_ (\(x,y,z) -> GL.vertex $ GL.Vertex3 x y z) faceVertices
+    let vertices :: [(GLfloat, GLfloat, GLfloat)]
+        vertices = [ (-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1)
+                   , (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)
+                   , (0, -1.6180339887, 1), (0, -1.6180339887, -1)
+                   , (0, 1.6180339887, 1), (0, 1.6180339887, -1)
+                   ]
+    let faces = [ [0, 8, 4], [0, 4, 9], [0, 9, 2], [0, 2, 8]
+                , [5, 11, 6], [5, 6, 10], [5, 10, 3], [5, 3, 11]
+                , [7, 8, 2], [7, 2, 10], [7, 10, 6], [7, 6, 11]
+                ]
+    GL.renderPrimitive GL.Polygon $ mapM_ (\[a,b,c] -> do
+        let (x,y,z) = vertices !! a
+        GL.vertex $ GL.Vertex3 x y z) faces
 
 main :: IO ()
 main = do
     -- Initialize GLFW
-    GLFW.init >>= flip unless (putStrLn "Failed to initialize GLFW" >> return ())
-    
+    void $ GLFW.init
+
     -- Create a windowed mode window and its OpenGL context
-    Just window <- GLFW.createWindow 800 600 "Rotating Dodecahedron" Nothing Nothing
-    
-    -- Make the window's context current
+    Just window <- GLFW.createWindow 640 480 "Rotating Dodecahedron" Nothing Nothing
     GLFW.makeContextCurrent (Just window)
 
-    -- Set up OpenGL settings
+    -- Set up rotation angle state
+    angleRef <- newIORef (0.0 :: GLfloat)
+
+    -- Set clear color and shading model
     GL.clearColor $= GL.Color4 0.2 0.2 0.2 1
     GL.shadeModel $= GL.Smooth
 
-    -- Set up rotation angle state
-    angleRef <- newIORef (0 :: GLfloat)
-
     -- Main loop
     let loop = do
-            angle <- readIORef angleRef
-            writeIORef angleRef (angle + 1)
+            -- Update rotation angle
+            modifyIORef angleRef (+0.30)
+
+            -- Clear the screen and depth buffer
             GL.clear [GL.ColorBuffer]
+            GL.loadIdentity
+            
+            -- Rotate the dodecahedron around the Y axis
+            angle <- readIORef angleRef
+            GL.rotate angle (GL.Vector3 (0 :: GLfloat) (1 :: GLfloat) (0 :: GLfloat))
+
+            -- Draw the dodecahedron
             drawDodecahedron
+
+            -- Swap front and back buffers
             GLFW.swapBuffers window
             
             -- Poll for and process events
             GLFW.pollEvents
-            
-            -- Check if the window should close
+
+            -- Continue the loop until the window is closed
             shouldClose <- GLFW.windowShouldClose window
             unless shouldClose loop
 
     loop
-    
+
     -- Cleanup and exit
-    GLFW.destroyWindow window
-    GLFW.terminate
+--     GLFW.destroyWindow window
+--     GLFW.terminateimport Graphics.UI.GLFW as GLFW
