@@ -43,6 +43,7 @@ executable mitchell-gravity-set-exe
     , GLFW-b
     , OpenGL
     , GLURaw
+    , linear
   default-language: Haskell2010
 
 test-suite mitchell-gravity-set-test

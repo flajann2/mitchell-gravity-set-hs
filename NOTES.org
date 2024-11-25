@@ -1,0 +1,11 @@
+* Project Notes
+  These notes are meant for my eyes only. 
+  There is no gaurantees that they are up-to-date or understandable
+  by anyone but myself. Please refer to the README.org for the
+  official documentation.
+** Pulling this out of the mothballs
+   Before I was using Stackage where half the libraries didn't even build
+   but Cabal has come a long way since, so I've switched to it and most 
+   libraries build now, so I will do this in Haskell as time permits.
+
+
