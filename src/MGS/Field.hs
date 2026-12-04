@@ -1,0 +1,83 @@
+-- | The Mitchell Gravity Set itself: a cube of grid cells, each holding
+-- the number of iterations a free point mass starting there at rest
+-- took to escape (or the iteration limit).
+--
+-- Ported from the C++ @Field@ / @StarField@. The C++ never finished
+-- @render_with_callback@; 'renderField' completes it, in parallel.
+module MGS.Field
+  ( Bounds (..)
+  , Index3
+  , Field (..)
+  , cubeBounds
+  , linearIndex
+  , index2coord
+  , coord2index
+  , renderField
+  , fieldAt
+  ) where
+
+import Control.Parallel.Strategies (parList, rdeepseq, withStrategy)
+import qualified Data.Vector.Unboxed as VU
+
+import MGS.Physics
+import MGS.Vec
+
+-- | Bounding box: negative-most and positive-most corners.
+data Bounds = Bounds
+  { boundsLo :: !V3
+  , boundsHi :: !V3
+  }
+  deriving (Eq, Show)
+
+type Index3 = (Int, Int, Int)
+
+data Field = Field
+  { fieldBounds :: !Bounds
+  , fieldCube :: !Int
+  -- ^ cells per side (at least 2)
+  , fieldIters :: !(VU.Vector Int)
+  -- ^ escape iterations, x fastest then y then z
+  }
+  deriving (Show)
+
+-- | A cube from -r to +r on every axis.
+cubeBounds :: Double -> Bounds
+cubeBounds r = Bounds (V3 (-r) (-r) (-r)) (V3 r r r)
+
+-- | Same layout as the C++ @operator[]@: i + j·n + k·n².
+linearIndex :: Int -> Index3 -> Int
+linearIndex n (i, j, k) = i + n * (j + n * k)
+
+index2coord :: Bounds -> Int -> Index3 -> V3
+index2coord (Bounds (V3 lx ly lz) (V3 hx hy hz)) n (i, j, k) =
+  V3 (at lx hx i) (at ly hy j) (at lz hz k)
+  where
+    at lo hi m = lo + (hi - lo) * fromIntegral m / fromIntegral (n - 1)
+
+-- | Nearest-lower grid index for a coordinate, or 'Nothing' when it lies
+-- outside the box. (The C++ version silently wrote out of bounds.)
+coord2index :: Bounds -> Int -> V3 -> Maybe Index3
+coord2index (Bounds (V3 lx ly lz) (V3 hx hy hz)) n (V3 x y z) =
+  (,,) <$> ix lx hx x <*> ix ly hy y <*> ix lz hz z
+  where
+    ix lo hi c
+      | c < lo || c > hi = Nothing
+      | otherwise = Just (truncate ((c - lo) / (hi - lo) * fromIntegral (n - 1)))
+
+-- | Compute the whole field. Each z-slice is computed in parallel.
+renderField :: FieldParms -> [Star] -> Bounds -> Int -> Field
+renderField fp stars box n
+  | n < 2 = error "renderField: need at least 2 cells per side"
+  | otherwise = Field box n (VU.concat slices)
+  where
+    com = centerOfMass stars
+    cell idx = escapeIterations fp stars com (PosVel (index2coord box n idx) zeroV)
+    slice k = VU.fromList [cell (i, j, k) | j <- [0 .. n - 1], i <- [0 .. n - 1]]
+    slices = withStrategy (parList rdeepseq) (map slice [0 .. n - 1])
+
+fieldAt :: Field -> Index3 -> Maybe Int
+fieldAt f idx@(i, j, k)
+  | any (\m -> m < 0 || m >= n) [i, j, k] = Nothing
+  | otherwise = Just (fieldIters f VU.! linearIndex n idx)
+  where
+    n = fieldCube f

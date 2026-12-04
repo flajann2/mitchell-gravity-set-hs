@@ -1,3 +1,7 @@
 * Changelog for mitchell-gravity-set
 
 ** Unreleased changes
+
+   + Port the compute core and the interactive star-field view from the
+     C++/Qt version; h-raylib and raygui replace Qt.
+   + Switch from Stack (lts-16.14 with gi-gtk) to a plain cabal file.

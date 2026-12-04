@@ -1,0 +1,120 @@
+-- | Newtonian gravity and Eulerian integration for free point masses (FPMs).
+--
+-- Ported from @compute.h@: @compute_acceleration@,
+-- @compute_center_of_star_mass@, @render_single_cell@ and the GUI's
+-- @eularianFPMAdvance@.
+module MGS.Physics
+  ( Star (..)
+  , PosVel (..)
+  , FieldParms (..)
+  , SimParms (..)
+  , defaultSimParms
+  , acceleration
+  , totalAcceleration
+  , centerOfMass
+  , eulerStep
+  , trajectory
+  , escapeIterations
+  ) where
+
+import Control.DeepSeq (NFData (..))
+import Data.List (foldl')
+
+import MGS.Vec
+
+data Star = Star
+  { starMass :: !Double
+  , starPos :: !V3
+  }
+  deriving (Eq, Show)
+
+-- | A free point mass: position and velocity together.
+data PosVel = PosVel
+  { pvPos :: !V3
+  , pvVel :: !V3
+  }
+  deriving (Eq, Show)
+
+instance NFData PosVel where
+  rnf (PosVel _ _) = ()
+
+-- | The parameters that determine the nature of the generated fractal.
+data FieldParms = FieldParms
+  { gravConst :: !Double
+  , deltaT :: !Double
+  , iterLimit :: !Int
+  , escapeRadius :: !Double
+  }
+  deriving (Eq, Show)
+
+-- | 'FieldParms' plus the interactive simulation speed
+-- (the C++ @FieldParmsSimulation@ / @Overall@).
+data SimParms = SimParms
+  { fieldParms :: !FieldParms
+  , simSpeed :: !Double
+  }
+  deriving (Eq, Show)
+
+-- | The defaults from the C++ @FieldParmsSimulation@ constructor.
+defaultSimParms :: SimParms
+defaultSimParms =
+  SimParms
+    { fieldParms =
+        FieldParms
+          { gravConst = 0.01
+          , deltaT = 0.1
+          , iterLimit = 100
+          , escapeRadius = 200
+          }
+    , simSpeed = 1.0
+    }
+
+-- | Acceleration of a free point mass at @p@ due to one star.
+-- A point sitting exactly on a star gets zero rather than NaN.
+acceleration :: Double -> V3 -> Star -> V3
+acceleration g p (Star m sp)
+  | r2 == 0 = zeroV
+  | otherwise = ((-g) * m / (r2 * sqrt r2)) *^ rv
+  where
+    rv = p ^-^ sp
+    r2 = normSq rv
+{-# INLINE acceleration #-}
+
+totalAcceleration :: Double -> [Star] -> V3 -> V3
+totalAcceleration g stars p = foldl' (\a s -> a ^+^ acceleration g p s) zeroV stars
+{-# INLINE totalAcceleration #-}
+
+-- | Mass-weighted centre of the stars (origin if there is no mass).
+centerOfMass :: [Star] -> V3
+centerOfMass stars
+  | total == 0 = zeroV
+  | otherwise = foldl' (\acc (Star m p) -> acc ^+^ (m *^ p)) zeroV stars ^/ total
+  where
+    total = sum (map starMass stars)
+
+-- | One semi-implicit Euler step, exactly as the C++ did it:
+-- update velocity first, then position with the new velocity.
+eulerStep :: FieldParms -> [Star] -> PosVel -> PosVel
+eulerStep fp stars (PosVel p v) = PosVel p' v'
+  where
+    dt = deltaT fp
+    a = totalAcceleration (gravConst fp) stars p
+    v' = v ^+^ (dt *^ a)
+    p' = p ^+^ (dt *^ v')
+
+-- | The lazy, infinite path of a free point mass. This replaces the
+-- C++ per-step callback: take, zip or fold over it as needed.
+trajectory :: FieldParms -> [Star] -> PosVel -> [PosVel]
+trajectory fp stars = iterate (eulerStep fp stars)
+
+-- | Iterate one free point mass until it escapes the escape radius
+-- around the centre of mass, or hits the iteration limit. Returns the
+-- number of iterations performed (the C++ @render_single_cell@).
+escapeIterations :: FieldParms -> [Star] -> V3 -> PosVel -> Int
+escapeIterations fp stars com = go 0
+  where
+    limit = iterLimit fp
+    er = escapeRadius fp
+    go !i pv
+      | i >= limit || norm (pvPos pv ^-^ com) > er = i
+      | otherwise = go (i + 1) (eulerStep fp stars pv)
