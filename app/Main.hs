@@ -35,7 +35,16 @@ main =
 step :: App -> IO App
 step app0 = do
   cam <- updateOrbit (appCam app0)
-  let app1 = app0 {appCam = cam}
+  click <- clickedAt
+  (sw, sh) <- screenSize
+  let -- a left click in the 3D view (not on the panel) selects the
+      -- star under the mouse; a click on empty space changes nothing
+      picked = case click of
+        Just (mx, my)
+          | mx < sw - panelWidth ->
+              pickStar (pickRay cam (sw, sh) (mx, my)) (simStars (appSim app0))
+        _ -> Nothing
+      app1 = app0 {appCam = cam, appSel = maybe (appSel app0) OneStar picked}
       sim1 = appSim app1
       sim2
         | simRunning sim1 = iterate stepSim sim1 !! stepsPerFrame sim1

@@ -18,6 +18,7 @@ module MGS.Vec
   , normalize
   , axisAngleTo
   , rotateAxisAngle
+  , raySphere
   ) where
 
 import Control.DeepSeq (NFData (..))
@@ -107,3 +108,19 @@ rotateAxisAngle k theta v =
   where
     c = cos theta
     s = sin theta
+
+-- | Distance along a ray (origin @o@, unit direction @d@) to where it
+-- first meets a sphere (centre @c@, radius @r@), if it does at all in
+-- front of the origin. Used to pick stars with the mouse.
+raySphere :: V3 -> V3 -> V3 -> Double -> Maybe Double
+raySphere o d c r
+  | disc < 0 = Nothing
+  | tNear >= 0 = Just tNear
+  | tFar >= 0 = Just tFar -- the origin is inside the sphere
+  | otherwise = Nothing
+  where
+    oc = o ^-^ c
+    b = dot oc d
+    disc = b * b - (normSq oc - r * r)
+    tNear = -b - sqrt disc
+    tFar = -b + sqrt disc

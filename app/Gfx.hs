@@ -22,6 +22,8 @@ module Gfx
   , glow
   , sky
   , camPos
+  , clickedAt
+  , pickRay
   , lightDir
   , toColor
   , toColorA
@@ -39,11 +41,13 @@ import Raylib.Core
   , clearBackground
   , endBlendMode
   , getMouseDelta
+  , getMousePosition
   , getMouseWheelMove
   , getScreenHeight
   , getScreenWidth
   , getWorldToScreen
   , isMouseButtonDown
+  , isMouseButtonPressed
   , setConfigFlags
   , windowShouldClose
   )
@@ -129,6 +133,32 @@ toCamera cam =
     (Vector3 0 1 0)
     45
     CameraPerspective
+
+-- | Where the left mouse button went down this frame, if it did.
+clickedAt :: IO (Maybe (Float, Float))
+clickedAt = do
+  pressed <- isMouseButtonPressed MouseButtonLeft
+  if pressed
+    then do
+      Vector2 x y <- getMousePosition
+      pure (Just (x, y))
+    else pure Nothing
+
+-- | The world-space ray (origin, unit direction) under a screen pixel,
+-- for the same perspective camera as 'toCamera': looking at the
+-- origin, y up, 45 degree vertical field of view.
+pickRay :: OrbitCam -> (Float, Float) -> (Float, Float) -> (V3, V3)
+pickRay cam (w, h) (mx, my) = (eye, normalize dir)
+  where
+    eye = camPos cam
+    fwd = normalize (V3 0 0 0 ^-^ eye)
+    right = normalize (cross fwd (V3 0 1 0))
+    up = cross right fwd
+    tanHalf = tan (pi / 8) :: Double
+    aspect = realToFrac w / realToFrac h :: Double
+    nx = 2 * realToFrac mx / realToFrac w - 1
+    ny = 1 - 2 * realToFrac my / realToFrac h
+    dir = fwd ^+^ (nx * tanHalf * aspect) *^ right ^+^ (ny * tanHalf) *^ up
 
 scene3D :: OrbitCam -> IO a -> IO a
 scene3D cam = mode3D (toCamera cam)

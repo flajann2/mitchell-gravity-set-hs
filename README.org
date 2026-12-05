@@ -86,7 +86,8 @@
    cabal run mgs
    #+end_src
 
-   Right-drag orbits the camera; the mouse wheel zooms.
+   Right-drag orbits the camera; the mouse wheel zooms. Left-click a
+   star to select it in the Stars panel.
 
    The library and tests were built and run with GHC 9.4.7. The viewer
    was written against the h-raylib 5.5.3 API but could not be compiled

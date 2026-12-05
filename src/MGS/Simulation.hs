@@ -15,8 +15,12 @@ module MGS.Simulation
   , resetFpms
   , updateStar
   , setSimParms
+  , pickStar
+  , pickRadius
   ) where
 
+import Data.List (sortOn)
+import Data.Maybe (listToMaybe)
 import Control.Parallel.Strategies (parListChunk, rdeepseq, withStrategy)
 import qualified Data.Vector as V
 
@@ -99,3 +103,18 @@ updateStar (OneStar i) st s =
 
 setSimParms :: SimParms -> Sim -> Sim
 setSimParms p s = s {simParms = p}
+
+-- | How close a click ray must pass to a star's centre to pick it.
+-- A bit larger than the drawn star (radius 4) to allow for its glow.
+pickRadius :: Double
+pickRadius = 6
+
+-- | The star nearest the eye along a ray (origin, unit direction),
+-- if the ray passes within 'pickRadius' of any star.
+pickStar :: (V3, V3) -> [Star] -> Maybe Int
+pickStar (o, d) stars =
+  fmap snd . listToMaybe . sortOn fst $
+    [ (t, i)
+    | (i, Star _ c) <- zip [0 ..] stars
+    , Just t <- [raySphere o d c pickRadius]
+    ]

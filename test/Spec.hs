@@ -54,6 +54,16 @@ main = hspec $ do
       th `shouldSatisfy` approx pi
       norm (rotateAxisAngle k th a ^-^ negateV a) `shouldSatisfy` (< 1e-9)
 
+  describe "raySphere" $ do
+    it "hits the near side of a sphere ahead" $
+      raySphere zeroV (V3 1 0 0) (V3 10 0 0) 2 `shouldSatisfy` maybe False (approx 8)
+    it "misses a sphere off to the side" $
+      raySphere zeroV (V3 1 0 0) (V3 10 5 0) 2 `shouldBe` Nothing
+    it "ignores a sphere behind the origin" $
+      raySphere zeroV (V3 1 0 0) (V3 (-10) 0 0) 2 `shouldBe` Nothing
+    it "hits the far side from inside the sphere" $
+      raySphere zeroV (V3 1 0 0) zeroV 2 `shouldSatisfy` maybe False (approx 2)
+
   describe "MGS.Physics" $ do
     let star = Star 100 (V3 0 0 0)
     it "accelerates towards the star by G m / r^2" $
@@ -139,6 +149,14 @@ main = hspec $ do
       let s = updateStar AllStars (Star 5 (V3 9 9 9)) newSim
       map starMass (simStars s) `shouldBe` replicate 4 5
       map starPos (simStars s) `shouldBe` map starPos (simStars newSim)
+    it "picks the star under the ray" $
+      pickStar (V3 0 0 (-100), V3 0 0 1) [Star 1 (V3 50 0 0), Star 1 (V3 1 1 0)]
+        `shouldBe` Just 1
+    it "picks the nearer of two stars in line" $
+      pickStar (V3 0 0 (-100), V3 0 0 1) [Star 1 (V3 0 0 20), Star 1 (V3 0 0 (-20))]
+        `shouldBe` Just 1
+    it "picks nothing when the ray misses every star" $
+      pickStar (V3 0 0 (-100), V3 0 0 1) [Star 1 (V3 50 0 0)] `shouldBe` Nothing
     it "lets all stars take a negative mass" $
       map starMass (simStars (updateStar AllStars (Star (-500) zeroV) newSim))
         `shouldBe` replicate 4 (-500)
