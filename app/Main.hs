@@ -17,7 +17,13 @@ import Data.Maybe (isJust)
 import qualified Data.Vector as V
 import System.Environment (getArgs, getExecutablePath)
 import System.IO (BufferMode (LineBuffering), Handle, hClose, hFlush, hPutStrLn, hSetBuffering)
-import System.Process (CreateProcess (std_in), StdStream (CreatePipe), createProcess, proc, waitForProcess)
+import System.Process
+  ( CreateProcess (close_fds, std_in)
+  , StdStream (CreatePipe)
+  , createProcess
+  , proc
+  , waitForProcess
+  )
 import Text.Printf (printf)
 
 import Gfx
@@ -59,7 +65,10 @@ main = do
 spawnRenderer :: IO (Maybe Handle)
 spawnRenderer = do
   exe <- getExecutablePath
-  r <- try (createProcess (proc exe ["--render"]) {std_in = CreatePipe})
+  -- close_fds: the child must not inherit any write end of a pipe (its
+  -- own, or one to an earlier surface window), or it would never see
+  -- end-of-input when this window closes, and would never exit
+  r <- try (createProcess (proc exe ["--render"]) {std_in = CreatePipe, close_fds = True})
   case r of
     Right (Just h, _, _, ph) -> do
       hSetBuffering h LineBuffering

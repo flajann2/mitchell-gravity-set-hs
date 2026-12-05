@@ -11,25 +11,20 @@
 --     first, and is killed and restarted the moment a newer job comes;
 --   * the main (GL) thread uploads each finished pass and draws.
 --
--- When the config window closes, our stdin closes and we exit too.
+-- When the config window closes, our stdin closes and we exit too. A
+-- watchdog thread backs that up: if the config process goes away (our
+-- parent changes) or a normal exit stalls, it ends the process outright.
 module SurfaceView (surfaceMain) where
 
-import Control.Concurrent
-  ( MVar
-  , ThreadId
-  , forkIO
-  , killThread
-  , newEmptyMVar
-  , putMVar
-  , tryTakeMVar
-  )
+import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.DeepSeq (force)
 import Control.Exception (IOException, catch, evaluate)
 import Control.Monad (forM, forM_, void, when)
 import Data.IORef
 import Data.Maybe (catMaybes)
-import System.Exit (exitSuccess)
+import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.IO (hIsEOF, stdin)
+import System.Posix.Process (exitImmediately, getParentProcessID)
 import Text.Printf (printf)
 
 import Gfx
@@ -54,7 +49,8 @@ data Pass = Pass
 data Shared = Shared
   { latestJob :: IORef (Maybe (Int, RenderJob))
   , inputClosed :: IORef Bool
-  , finished :: MVar Pass
+  , finished :: IORef (Maybe Pass)
+  -- ^ the newest finished pass not yet on screen
   }
 
 data View = View
@@ -71,8 +67,9 @@ data View = View
 
 surfaceMain :: IO ()
 surfaceMain = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar
+  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newIORef Nothing
   void (forkIO (reader st))
+  void (forkIO (watchdog st))
   runWindow 1100 850 "Mitchell Gravity Set: surfaces" (initial st) (stepView st)
   where
     initial _ _ = do
@@ -94,15 +91,35 @@ reader st = loop `catch` \(_ :: IOException) -> writeIORef (inputClosed st) True
               (Just (maybe 1 ((+ 1) . fst) old, job), ())
           loop
 
+-- | End the whole process if the config window's process has gone (we
+-- were re-parented), or if stdin closed and the normal exit through the
+-- frame loop has not happened within a couple of seconds. Exiting from
+-- here does not depend on the GL thread being responsive.
+watchdog :: Shared -> IO ()
+watchdog st = do
+  parent <- getParentProcessID
+  let loop closedTicks = do
+        threadDelay 500000
+        now <- getParentProcessID
+        closed <- readIORef (inputClosed st)
+        let ticks = if closed then closedTicks + 1 else 0 :: Int
+        if now /= parent || ticks >= 4
+          then exitImmediately ExitSuccess
+          else loop ticks
+  loop 0
+
 -- | Compute every refinement of a job in turn, handing each over as it
--- finishes (replacing any pass the main thread has not picked up yet).
-worker :: MVar Pass -> Int -> RenderJob -> IO ()
+-- finishes. A pass only replaces one for the same or an older job, so a
+-- stale worker that is still winding down can never hide a newer pass.
+worker :: IORef (Maybe Pass) -> Int -> RenderJob -> IO ()
 worker out jid job =
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
     layers <- evaluate (force (computeLayers job d))
     let tris = sum [length cs `div` 3 | (_, cs) <- layers]
-    void (tryTakeMVar out)
-    putMVar out (Pass jid d (i == length steps) tris layers)
+        pass = Pass jid d (i == length steps) tris layers
+    atomicModifyIORef' out $ \old -> case old of
+      Just p | passJob p > jid -> (old, ())
+      _ -> (Just pass, ())
   where
     steps = refinements (jobDetail job)
 
@@ -160,13 +177,15 @@ stepView st window v0 = do
   v1 <- case latest of
     Just (jid, job)
       | jid /= vJobId v0 -> do
-          mapM_ killThread (vWorker v0)
+          -- killThread waits until the target takes the exception; do
+          -- that waiting on another thread so drawing never stalls
+          mapM_ (void . forkIO . killThread) (vWorker v0)
           tid <- forkIO (worker (finished st) jid job)
           pure v0 {vJobId = jid, vJob = Just job, vWorker = Just tid, vBusy = True}
     _ -> pure v0
 
   -- a finished pass for the current job: swap it onto the GPU
-  done <- tryTakeMVar (finished st)
+  done <- atomicModifyIORef' (finished st) (\p -> (Nothing, p))
   v2 <- case done of
     Just pass
       | passJob pass == vJobId v1 -> do
