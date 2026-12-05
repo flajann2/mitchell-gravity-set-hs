@@ -1,0 +1,5 @@
+packages: .
+
+-- h-raylib compiles with template-haskell 2.24 (GHC 9.14); its
+-- releases cap it at <2.24, raised upstream in Sept 2026 but not yet released.
+allow-newer: h-raylib:template-haskell
