@@ -27,7 +27,7 @@ data App = App
 
 main :: IO ()
 main =
-  runWindow 1600 900 "Mitchell Gravity Set, 4th Generation" initial step
+  runWindow 1600 900 "Mitchell Gravity Set, 5th Generation" initial step
   where
     initial = App newSim defaultOrbit AllStars True True
 
