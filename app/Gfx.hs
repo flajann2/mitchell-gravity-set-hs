@@ -98,6 +98,7 @@ import Raylib.Util.RLGL
   , rlEnableVertexArray
   , rlEnableVertexAttribute
   , rlLoadVertexArray
+  , rlSetClipPlanes
   , rlSetVertexAttribute
   , rlUnloadVertexArray
   , rlUnloadVertexBuffer
@@ -121,6 +122,10 @@ runWindow :: Int -> Int -> String -> (Window -> IO s) -> (Window -> s -> IO s) -
 runWindow w h title initial step = do
   setConfigFlags [Msaa4xHint, WindowResizable]
   withWindow w h title 60 $ \window -> do
+    -- raylib clips everything beyond 1000 units by default; the set can
+    -- reach out to the escape radius (up to 1000 from the centre) and the
+    -- camera can back off to 5000, so push the far plane well out
+    rlSetClipPlanes 1 20000
     s0 <- initial window
     let loop s = do
           done <- windowShouldClose
@@ -155,7 +160,7 @@ updateOrbit c = do
   let (yaw, pitch)
         | dragging = (orbitYaw c - dx * 0.005, clampF (-1.5) 1.5 (orbitPitch c + dy * 0.005))
         | otherwise = (orbitYaw c, orbitPitch c)
-      dist = clampF 50 1500 (orbitDist c * (1 - wheel * 0.1))
+      dist = clampF 50 5000 (orbitDist c * (1 - wheel * 0.1))
   pure (OrbitCam yaw pitch dist)
 
 clampF :: Float -> Float -> Float -> Float

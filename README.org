@@ -65,7 +65,10 @@
      shells outside it mark fewer and fewer iterations. Escape counts
      are fractional (=escapeTime=): the step in which a point crosses
      the escape radius is interpolated, so the surfaces come out smooth
-     instead of terraced. It follows the
+     instead of terraced. The field is computed out past the escape
+     radius around the centre of mass, where everything escapes at
+     once, so the surfaces close on their own and are never cut off by
+     the reference cube. It follows the
      config window live: every change to the stars or field parameters
      recomputes it, drawing a coarse grid at once and refining up to
      the chosen detail. The "MGS Window" group sets the number of

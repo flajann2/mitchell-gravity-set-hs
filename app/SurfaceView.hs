@@ -83,7 +83,9 @@ surfaceMain = do
   where
     initial _ _ = do
       mat <- loadSurfaceMaterial
-      pure (View defaultOrbit mat 0 Nothing Nothing [] Nothing False)
+      -- further back than the star view: the surfaces reach out to the
+      -- escape radius (210 across at the default 200), not just +-100
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -144,9 +146,20 @@ cachedField cache job d = do
     Just f -> pure f
     Nothing -> do
       -- WHNF of a Field forces its strict, unboxed iteration vector
-      f <- evaluate (renderField (jobParms job) (jobStars job) (cubeBounds worldRange) d)
+      f <- evaluate (renderField (jobParms job) (jobStars job) (fieldBox job) d)
       atomicModifyIORef' cache $ \cs -> ((key, f) : take 7 (filter sameSystem cs), ())
       pure f
+
+-- | Where to compute the field: a cube around the centre of mass that
+-- reaches just past the escape radius on every side. Everything outside
+-- that radius escapes at once (value 0, below every surface level), so
+-- the cube's faces lie in empty space and every shell closes on its
+-- own instead of being cut off. Nothing exists further out to draw.
+fieldBox :: RenderJob -> Bounds
+fieldBox job = Bounds (com ^-^ V3 h h h) (com ^+^ V3 h h h)
+  where
+    com = centerOfMass (jobStars job)
+    h = max worldRange (escapeRadius (jobParms job) * 1.05)
 
 -- | The surfaces of a field, inner first. The innermost wraps the
 -- points that never escape (the set itself) and is solid; the outer
@@ -245,6 +258,8 @@ textColour = rgb 220 220 220
 
 drawView :: View -> IO ()
 drawView v = do
+  -- the world cube the stars live in, kept for reference; the surfaces
+  -- extend past it, out to the escape radius
   boxWires (realToFrac (2 * worldRange)) gridColour
   let light = lightDir (vCam v)
       stars = maybe [] jobStars (vJob v)
