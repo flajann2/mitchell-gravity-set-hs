@@ -337,7 +337,7 @@ overallGroup :: Float -> Float -> Float -> App -> IO App
 overallGroup x y w app = do
   let sp = simParms (appSim app)
       fp = fieldParms sp
-  g <- labelled x y w "Grav Const" (printf "%.4f" (gravConst fp)) 0.0005 0.1 (gravConst fp)
+  g <- labelledLog x y w "Grav Const" (printf "%.4f" (gravConst fp)) 0.0005 0.1 (gravConst fp)
   dt <- labelledLog x (y + 45) w "delta T" (printf "%.3f" (deltaT fp)) 0.005 10 (deltaT fp)
   it <-
     labelled x (y + 90) w "Iter Limit" (show (iterLimit fp)) 10 2000 (fromIntegral (iterLimit fp))
