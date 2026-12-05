@@ -76,11 +76,16 @@ drawScene app = do
     when (appShowCenter app) $ glow com 3 1.2 sunTint
 
 -- | Stars are coloured by mass, like stellar temperature: light ones
--- red-orange, heavy ones blue-white. The selected star turns gold.
+-- red-orange, heavy ones blue-white. Negative (repelling) masses go
+-- lavender to magenta, massless ones grey. The selected star turns gold.
 starRGB :: StarSel -> Int -> Star -> RGB
 starRGB sel i (Star m _)
   | sel == OneStar i = selectedTint
-  | otherwise = starTint (realToFrac (logBase 500 (max 1 (m / 100))))
+  | m > 0 = starTint t
+  | m < 0 = negStarTint t
+  | otherwise = RGB 0.5 0.5 0.55
+  where
+    t = realToFrac (logBase 500 (max 1 (abs m / 100)))
 
 drawStar :: V3 -> StarSel -> (Int, Star) -> IO ()
 drawStar light sel (i, s@(Star _ p)) = litSphere light p 4 (starRGB sel i s)
@@ -117,6 +122,10 @@ arrowShaded p tip radius col =
   arrow p tip radius (toColor (scale 0.6 col)) (toColor (mix 0.25 col white))
 
 -- * The config panel ---------------------------------------------------
+
+-- | Star masses range over -maxStarMass .. maxStarMass; negative repels.
+maxStarMass :: Double
+maxStarMass = 50000
 
 panelWidth :: Float
 panelWidth = 330
@@ -186,7 +195,10 @@ starGroup x y w app = do
           [] -> Star defaultStarMass zeroV
       Star mass (V3 px py pz) = current
 
-  m' <- labelled x (y + 40) w "Mass" (printf "%.0f" mass) 100 50000 mass
+  m0 <- labelled x (y + 40) w "Mass" (printf "%.0f" mass) (-maxStarMass) maxStarMass mass
+  -- flip the sign: the quick way to an exactly opposite (repelling) mass
+  flipSign <- button (x + w - 50) (y + 37) 40 18 "+/-"
+  let m' = if flipSign then negate m0 else m0
   (px', py', pz') <- case sel' of
     AllStars -> pure (px, py, pz)
     OneStar _ -> do

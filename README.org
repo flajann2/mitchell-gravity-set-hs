@@ -52,6 +52,11 @@
      heavy); arrows are coloured by speed (blue slow, red fast) and fade
      into the distance; and the background is a sky gradient with
      nebulae and faint stars that turns with the camera.
+   + Star masses can be negative, for one star or all of them (slider
+     from -50000 to 50000, plus a =+/-= button to flip the sign). A
+     negative mass repels and is drawn lavender to magenta. The centre
+     of mass is weighted by the size of each mass, so cancelling masses
+     can't throw it outside the stars.
 
    Not yet done: turning the field into an iso-surface mesh (the C++
    =MakeMesh= step was never written either) and drawing it.

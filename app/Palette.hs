@@ -10,6 +10,7 @@ module Palette
   , ramp
   , heat
   , starTint
+  , negStarTint
   , clamp01
   ) where
 
@@ -66,4 +67,14 @@ starTint =
     , RGB 1.00 0.90 0.65
     , RGB 0.95 0.96 1.00
     , RGB 0.60 0.75 1.00
+    ]
+
+-- | Negative (repelling) mass, light to heavy: lavender, violet,
+-- magenta. Clearly apart from the warm-to-blue ramp of real stars.
+negStarTint :: Float -> RGB
+negStarTint =
+  ramp
+    [ RGB 0.80 0.65 1.00
+    , RGB 0.60 0.30 1.00
+    , RGB 0.95 0.20 0.85
     ]

@@ -84,13 +84,17 @@ totalAcceleration :: Double -> [Star] -> V3 -> V3
 totalAcceleration g stars p = foldl' (\a s -> a ^+^ acceleration g p s) zeroV stars
 {-# INLINE totalAcceleration #-}
 
--- | Mass-weighted centre of the stars (origin if there is no mass).
+-- | Centre of the stars weighted by the size of each mass (origin if
+-- there is no mass). Stars may have negative mass, which repels; with
+-- signed weights the total could be zero or tiny and fling the centre
+-- far outside the system, so we weight by @|m|@ instead. That keeps
+-- the centre inside the stars, which is what the escape test needs.
 centerOfMass :: [Star] -> V3
 centerOfMass stars
   | total == 0 = zeroV
-  | otherwise = foldl' (\acc (Star m p) -> acc ^+^ (m *^ p)) zeroV stars ^/ total
+  | otherwise = foldl' (\acc (Star m p) -> acc ^+^ (abs m *^ p)) zeroV stars ^/ total
   where
-    total = sum (map starMass stars)
+    total = sum (map (abs . starMass) stars)
 
 -- | One semi-implicit Euler step, exactly as the C++ did it:
 -- update velocity first, then position with the new velocity.

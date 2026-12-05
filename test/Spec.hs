@@ -64,6 +64,18 @@ main = hspec $ do
       centerOfMass [Star 1 (V3 0 0 0), Star 3 (V3 4 0 0)] `shouldSatisfy` approxV (V3 3 0 0)
     it "puts the centre of an empty system at the origin" $
       centerOfMass [] `shouldBe` zeroV
+    it "pushes away from a star of negative mass" $
+      acceleration 2 (V3 10 0 0) (Star (-100) zeroV) `shouldSatisfy` approxV (V3 2 0 0)
+    it "weights the centre by the size of each mass" $
+      centerOfMass [Star (-1) (V3 0 0 0), Star 3 (V3 4 0 0)] `shouldSatisfy` approxV (V3 3 0 0)
+    it "keeps the centre finite when signed masses cancel" $
+      centerOfMass [Star (-2) (V3 (-5) 0 0), Star 2 (V3 5 0 0)] `shouldSatisfy` approxV zeroV
+    it "keeps the centre inside the stars whatever the signs" $
+      property $ \ms ->
+        let stars = zipWith Star ms [V3 x 0 0 | x <- [0, 10 ..]]
+            V3 cx _ _ = centerOfMass stars
+            xMax = 10 * fromIntegral (length ms - 1)
+         in any (/= 0) ms ==> cx >= -1e-9 && cx <= xMax + 1e-9
     it "eulerStep updates velocity, then position with the new velocity" $ do
       let fp = fp0 {gravConst = 1, deltaT = 0.5}
           PosVel p v = eulerStep fp [Star 100 zeroV] (PosVel (V3 10 0 0) zeroV)
@@ -127,6 +139,9 @@ main = hspec $ do
       let s = updateStar AllStars (Star 5 (V3 9 9 9)) newSim
       map starMass (simStars s) `shouldBe` replicate 4 5
       map starPos (simStars s) `shouldBe` map starPos (simStars newSim)
+    it "lets all stars take a negative mass" $
+      map starMass (simStars (updateStar AllStars (Star (-500) zeroV) newSim))
+        `shouldBe` replicate 4 (-500)
     it "editing one star replaces just that star" $ do
       let st = Star 1 (V3 1 2 3)
           s = updateStar (OneStar 2) st newSim
