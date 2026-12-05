@@ -45,6 +45,11 @@ module Gfx
   , screenSize
   ) where
 
+import qualified Data.Vector.Storable as VS
+import Data.Word (Word8)
+import Foreign.Marshal.Utils (fromBool)
+import Foreign.Ptr (castPtr)
+import Foreign.Storable (Storable, sizeOf)
 import Raylib.Core
   ( beginBlendMode
   , clearBackground
@@ -67,8 +72,6 @@ import Raylib.Core.Models
   , drawSphere
   , drawSphereEx
   , loadMaterialDefault
-  , unloadMesh
-  , uploadMesh
   )
 import Raylib.Internal (WindowResources)
 import Raylib.Core.Shapes
@@ -85,11 +88,19 @@ import Raylib.Util (drawing, mode3D, withWindow)
 import Raylib.Util.GUI (guiButton, guiGroupBox, guiSliderBar)
 import Raylib.Util.Math (matrixIdentity)
 import Raylib.Util.RLGL
-  ( rlDisableBackfaceCulling
+  ( c'rlLoadVertexBuffer
+  , rlDisableBackfaceCulling
   , rlDisableDepthMask
+  , rlDisableVertexArray
   , rlDrawRenderBatchActive
   , rlEnableBackfaceCulling
   , rlEnableDepthMask
+  , rlEnableVertexArray
+  , rlEnableVertexAttribute
+  , rlLoadVertexArray
+  , rlSetVertexAttribute
+  , rlUnloadVertexArray
+  , rlUnloadVertexBuffer
   )
 
 import MGS.Vec (V3 (..), cross, dot, normalize, (*^), (^+^), (^-^))
@@ -267,11 +278,17 @@ glow p r strength col =
 
 -- | Triangles living on the GPU, drawn with per-vertex colours.
 --
--- h-raylib's 'Mesh' holds its vertex data as Haskell lists and copies
--- all of it into C on every 'drawMesh'. So once a surface is uploaded
--- we keep only its counts and buffer handles and drop the lists: with
--- a vertex array object, raylib never looks at them again.
-newtype Surface = Surface Mesh
+-- We fill the GPU buffers ourselves, straight from packed storable
+-- vectors, rather than through h-raylib's 'uploadMesh': its 'Mesh' holds
+-- vertex data as Haskell lists, and marshalling millions of list
+-- elements on the drawing thread froze the window. The 'Mesh' we keep
+-- for 'drawMesh' carries only the vertex count and the vertex array
+-- object (VAO); with a VAO, raylib never reads the vertex fields.
+data Surface = Surface
+  { surfMesh :: Mesh
+  , surfVao :: Integer
+  , surfVbos :: [Integer]
+  }
 
 type SurfaceMaterial = Material
 
@@ -279,41 +296,64 @@ type SurfaceMaterial = Material
 loadSurfaceMaterial :: IO SurfaceMaterial
 loadSurfaceMaterial = loadMaterialDefault
 
--- | Upload triangles given as consecutive corner triples of
--- (position, colour, opacity). Nothing for an empty list.
-uploadSurface :: [(V3, RGB, Float)] -> IO (Maybe Surface)
-uploadSurface [] = pure Nothing
-uploadSurface corners = do
-  let n = length corners
-      mesh =
-        Mesh
-          { mesh'vertexCount = n
-          , mesh'triangleCount = n `div` 3
-          , mesh'vertices = [v3 p | (p, _, _) <- corners]
-          , mesh'texcoords = replicate n (Vector2 0 0)
-          , mesh'texcoords2 = Nothing
-          , mesh'normals = replicate n (Vector3 0 1 0)
-          , mesh'tangents = Nothing
-          , mesh'colors = Just [toColorA a c | (_, c, a) <- corners]
-          , mesh'indices = Nothing
-          , mesh'animVertices = Nothing
-          , mesh'animNormals = Nothing
-          , mesh'boneIds = Nothing
-          , mesh'boneWeights = Nothing
-          , mesh'boneMatrices = Nothing
-          , mesh'boneCount = 0
-          , mesh'vaoId = 0
-          , mesh'vboId = Nothing
-          }
-  up <- uploadMesh mesh False
-  pure . Just . Surface $
-    up {mesh'vertices = [], mesh'texcoords = [], mesh'normals = [], mesh'colors = Nothing}
+-- | Upload triangles: positions as x y z floats and colours as r g b a
+-- bytes, three vertices per triangle. Nothing when there are none.
+-- Must run on the drawing (GL) thread.
+uploadSurface :: VS.Vector Float -> VS.Vector Word8 -> IO (Maybe Surface)
+uploadSurface pos cols
+  | n == 0 = pure Nothing
+  | otherwise = do
+      vao <- rlLoadVertexArray
+      _ <- rlEnableVertexArray vao
+      -- raylib's default shader takes position at location 0 and colour
+      -- at location 3; texcoord and normal fall back to their defaults
+      posVbo <- buffer pos
+      rlSetVertexAttribute 0 3 glFloat False 0 0
+      rlEnableVertexAttribute 0
+      colVbo <- buffer cols
+      rlSetVertexAttribute 3 4 glUnsignedByte True 0 0
+      rlEnableVertexAttribute 3
+      rlDisableVertexArray
+      pure (Just (Surface (meshFor vao) vao [posVbo, colVbo]))
+  where
+    n = VS.length pos `div` 3
+    glFloat = 0x1406
+    glUnsignedByte = 0x1401
+    buffer :: (Storable a) => VS.Vector a -> IO Integer
+    buffer v = VS.unsafeWith v $ \p ->
+      toInteger
+        <$> c'rlLoadVertexBuffer
+          (castPtr p)
+          (fromIntegral (VS.length v * sizeOf (VS.head v)))
+          (fromBool False)
+    meshFor vao =
+      Mesh
+        { mesh'vertexCount = n
+        , mesh'triangleCount = n `div` 3
+        , mesh'vertices = []
+        , mesh'texcoords = []
+        , mesh'texcoords2 = Nothing
+        , mesh'normals = []
+        , mesh'tangents = Nothing
+        , mesh'colors = Nothing
+        , mesh'indices = Nothing
+        , mesh'animVertices = Nothing
+        , mesh'animNormals = Nothing
+        , mesh'boneIds = Nothing
+        , mesh'boneWeights = Nothing
+        , mesh'boneMatrices = Nothing
+        , mesh'boneCount = 0
+        , mesh'vaoId = vao
+        , mesh'vboId = Nothing
+        }
 
-unloadSurface :: Window -> Surface -> IO ()
-unloadSurface window (Surface m) = unloadMesh m window
+unloadSurface :: Surface -> IO ()
+unloadSurface s = do
+  rlUnloadVertexArray (surfVao s)
+  mapM_ rlUnloadVertexBuffer (surfVbos s)
 
 drawSurface :: SurfaceMaterial -> Surface -> IO ()
-drawSurface mat (Surface m) = drawMesh m mat matrixIdentity
+drawSurface mat s = drawMesh (surfMesh s) mat matrixIdentity
 
 -- | Solid surfaces, seen from both sides (we can look inside a shell
 -- through a translucent one).

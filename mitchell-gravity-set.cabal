@@ -48,7 +48,7 @@ executable mgs
     Gfx
     Palette
     SurfaceView
-  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N"
+  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N -A64m"
   build-depends:
     , base
     , deepseq

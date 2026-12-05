@@ -22,6 +22,8 @@ import Control.Exception (IOException, catch, evaluate)
 import Control.Monad (forM, forM_, void, when)
 import Data.IORef
 import Data.Maybe (catMaybes)
+import qualified Data.Vector.Storable as VS
+import Data.Word (Word8)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.IO (hIsEOF, stdin)
 import System.Posix.Process (exitImmediately, getParentProcessID)
@@ -43,14 +45,21 @@ data Pass = Pass
   , passDetail :: !Int
   , passFinal :: !Bool
   , passTris :: !Int
-  , passLayers :: [(Bool, [(V3, RGB, Float)])]
+  , passLayers :: [(Bool, VS.Vector Float, VS.Vector Word8)]
+  -- ^ per surface, inner first: solid?, x y z positions, r g b a colours
   }
+
+-- | Fields already computed, by stars, parameters and grid size, so a
+-- change to the number of surfaces (or a return to an earlier detail)
+-- reuses them instead of re-running the gravity.
+type FieldCache = IORef [(([Star], FieldParms, Int), Field)]
 
 data Shared = Shared
   { latestJob :: IORef (Maybe (Int, RenderJob))
   , inputClosed :: IORef Bool
   , finished :: IORef (Maybe Pass)
   -- ^ the newest finished pass not yet on screen
+  , fieldCache :: FieldCache
   }
 
 data View = View
@@ -67,7 +76,7 @@ data View = View
 
 surfaceMain :: IO ()
 surfaceMain = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newIORef Nothing
+  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newIORef Nothing <*> newIORef []
   void (forkIO (reader st))
   void (forkIO (watchdog st))
   runWindow 1100 850 "Mitchell Gravity Set: surfaces" (initial st) (stepView st)
@@ -111,11 +120,12 @@ watchdog st = do
 -- | Compute every refinement of a job in turn, handing each over as it
 -- finishes. A pass only replaces one for the same or an older job, so a
 -- stale worker that is still winding down can never hide a newer pass.
-worker :: IORef (Maybe Pass) -> Int -> RenderJob -> IO ()
-worker out jid job =
+worker :: IORef (Maybe Pass) -> FieldCache -> Int -> RenderJob -> IO ()
+worker out cache jid job =
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
-    layers <- evaluate (force (computeLayers job d))
-    let tris = sum [length cs `div` 3 | (_, cs) <- layers]
+    field <- cachedField cache job d
+    layers <- evaluate (force (computeLayers job field))
+    let tris = sum [VS.length ps `div` 9 | (_, ps, _) <- layers]
         pass = Pass jid d (i == length steps) tris layers
     atomicModifyIORef' out $ \old -> case old of
       Just p | passJob p > jid -> (old, ())
@@ -123,25 +133,47 @@ worker out jid job =
   where
     steps = refinements (jobDetail job)
 
--- | The surfaces for one grid resolution, inner first. The innermost
--- wraps the points that never escape (the set itself) and is solid;
--- the outer shells are see-through, fainter and cooler the further out.
-computeLayers :: RenderJob -> Int -> [(Bool, [(V3, RGB, Float)])]
-computeLayers job d = reverse (zipWith layer [0 ..] levels)
+-- | The field for a job at grid size d, from the cache if we have it.
+-- The cache only keeps fields for the newest stars and parameters.
+cachedField :: FieldCache -> RenderJob -> Int -> IO Field
+cachedField cache job d = do
+  let key = (jobStars job, jobParms job, d)
+      sameSystem ((s, p, _), _) = s == jobStars job && p == jobParms job
+  hit <- lookup key <$> readIORef cache
+  case hit of
+    Just f -> pure f
+    Nothing -> do
+      -- WHNF of a Field forces its strict, unboxed iteration vector
+      f <- evaluate (renderField (jobParms job) (jobStars job) (cubeBounds worldRange) d)
+      atomicModifyIORef' cache $ \cs -> ((key, f) : take 7 (filter sameSystem cs), ())
+      pure f
+
+-- | The surfaces of a field, inner first. The innermost wraps the
+-- points that never escape (the set itself) and is solid; the outer
+-- shells are see-through, fainter and cooler the further out. Each is
+-- packed straight into the vectors the GPU takes.
+computeLayers :: RenderJob -> Field -> [(Bool, VS.Vector Float, VS.Vector Word8)]
+computeLayers job field = reverse (zipWith layer [0 ..] levels)
   where
     fp = jobParms job
-    field = renderField fp (jobStars job) (cubeBounds worldRange) d
     levels = isoLevels fp (max 1 (min maxSurfaces (jobSurfaces job)))
     k = length levels
-    layer :: Int -> Double -> (Bool, [(V3, RGB, Float)])
+    layer :: Int -> Double -> (Bool, VS.Vector Float, VS.Vector Word8)
     layer i lvl =
       let t = if k == 1 then 1 else fromIntegral i / fromIntegral (k - 1)
           inner = i == k - 1
           base = shellColour t
-          alpha = if inner then 1 else 0.10 + 0.30 * t
-       in (inner, concatMap (corners base alpha) (isoSurface field lvl))
-    corners base alpha (Tri p0 n0 p1 n1 p2 n2) =
-      [(p0, shade base n0, alpha), (p1, shade base n1, alpha), (p2, shade base n2, alpha)]
+          alpha = byte (if inner then 1 else 0.10 + 0.30 * t)
+          tris = isoSurface field lvl
+       in ( inner
+          , VS.fromList (concatMap positions tris)
+          , VS.fromList (concatMap (colours base alpha) tris)
+          )
+    positions (Tri p0 _ p1 _ p2 _) = concatMap xyz [p0, p1, p2]
+    xyz (V3 x y z) = [realToFrac x, realToFrac y, realToFrac z]
+    colours base alpha (Tri _ n0 _ n1 _ n2) = concatMap (rgba base alpha) [n0, n1, n2]
+    rgba base alpha nv = let RGB r g b = shade base nv in [byte r, byte g, byte b, alpha]
+    byte x = fromIntegral (round (255 * clamp01 x) :: Int)
 
 -- | Outermost to innermost: deep blue, violet, teal, green, amber, and
 -- a hot gold-white for the set.
@@ -167,7 +199,7 @@ shade c n = scale (realToFrac lit) c
     lit = min 1.3 (0.22 + 0.75 * abs (dot n key) + 0.25 * abs (dot n fill))
 
 stepView :: Shared -> Window -> View -> IO View
-stepView st window v0 = do
+stepView st _window v0 = do
   closed <- readIORef (inputClosed st)
   when closed exitSuccess
   cam <- updateOrbit (vCam v0)
@@ -180,7 +212,7 @@ stepView st window v0 = do
           -- killThread waits until the target takes the exception; do
           -- that waiting on another thread so drawing never stalls
           mapM_ (void . forkIO . killThread) (vWorker v0)
-          tid <- forkIO (worker (finished st) jid job)
+          tid <- forkIO (worker (finished st) (fieldCache st) jid job)
           pure v0 {vJobId = jid, vJob = Just job, vWorker = Just tid, vBusy = True}
     _ -> pure v0
 
@@ -189,8 +221,8 @@ stepView st window v0 = do
   v2 <- case done of
     Just pass
       | passJob pass == vJobId v1 -> do
-          mapM_ (unloadSurface window . snd) (vSurfaces v1)
-          ups <- forM (passLayers pass) $ \(solid, cs) -> fmap ((,) solid) <$> uploadSurface cs
+          mapM_ (unloadSurface . snd) (vSurfaces v1)
+          ups <- forM (passLayers pass) $ \(solid, ps, cs) -> fmap ((,) solid) <$> uploadSurface ps cs
           pure
             v1
               { vSurfaces = catMaybes ups
