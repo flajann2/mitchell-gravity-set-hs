@@ -338,7 +338,7 @@ overallGroup x y w app = do
   let sp = simParms (appSim app)
       fp = fieldParms sp
   g <- labelled x y w "Grav Const" (printf "%.4f" (gravConst fp)) 0.0005 0.1 (gravConst fp)
-  dt <- labelled x (y + 45) w "delta T" (printf "%.3f" (deltaT fp)) 0.005 1 (deltaT fp)
+  dt <- labelled x (y + 45) w "delta T" (printf "%.3f" (deltaT fp)) 0.005 10 (deltaT fp)
   it <-
     labelled x (y + 90) w "Iter Limit" (show (iterLimit fp)) 10 2000 (fromIntegral (iterLimit fp))
   er <- labelled x (y + 135) w "Escape Radius" (printf "%.0f" (escapeRadius fp)) 10 1000 (escapeRadius fp)
