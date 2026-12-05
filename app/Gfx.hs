@@ -48,7 +48,7 @@ module Gfx
 import qualified Data.Vector.Storable as VS
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (fromBool)
-import Foreign.Ptr (castPtr)
+import Foreign.Ptr (castPtr, nullPtr)
 import Foreign.Storable (sizeOf)
 import Raylib.Core
   ( beginBlendMode
@@ -89,6 +89,7 @@ import Raylib.Util.GUI (guiButton, guiGroupBox, guiSliderBar)
 import Raylib.Util.Math (matrixIdentity)
 import Raylib.Util.RLGL
   ( c'rlLoadVertexBuffer
+  , c'rlUpdateVertexBuffer
   , rlDisableBackfaceCulling
   , rlDisableDepthMask
   , rlDisableVertexArray
@@ -303,20 +304,24 @@ loadSurfaceMaterial = loadMaterialDefault
 
 -- | Upload triangles, three vertices each, interleaved in one buffer of
 -- 32-bit words: per vertex x, y, z (float bits) then one word of r g b
--- a bytes, 16 bytes in all. Nothing when there are none. Must run on
--- the drawing (GL) thread.
-uploadSurface :: VS.Vector Word32 -> IO (Maybe Surface)
-uploadSurface verts
+-- a bytes, 16 bytes in all. The data comes in pieces, written one after
+-- another into a GPU buffer sized for all of them, so the whole surface
+-- is never joined into one more copy in RAM. Nothing when there are no
+-- vertices. Must run on the drawing (GL) thread.
+uploadSurface :: [VS.Vector Word32] -> IO (Maybe Surface)
+uploadSurface pieces
   | n == 0 = pure Nothing
   | otherwise = do
       vao <- rlLoadVertexArray
       _ <- rlEnableVertexArray vao
-      vbo <- VS.unsafeWith verts $ \p ->
-        toInteger
-          <$> c'rlLoadVertexBuffer
-            (castPtr p)
-            (fromIntegral (VS.length verts * sizeOf (0 :: Word32)))
-            (fromBool False)
+      -- allocate the buffer without data, then fill it piece by piece
+      vbo <- c'rlLoadVertexBuffer nullPtr (fromIntegral (totalWords * wordBytes)) (fromBool False)
+      let fill _ [] = pure ()
+          fill off (v : vs) = do
+            VS.unsafeWith v $ \p ->
+              c'rlUpdateVertexBuffer vbo (castPtr p) (fromIntegral (VS.length v * wordBytes)) (fromIntegral off)
+            fill (off + VS.length v * wordBytes) vs
+      fill (0 :: Int) pieces
       -- raylib's default shader takes position at location 0 and colour
       -- at location 3; texcoord and normal fall back to their defaults
       rlSetVertexAttribute 0 3 glFloat False stride 0
@@ -324,9 +329,11 @@ uploadSurface verts
       rlSetVertexAttribute 3 4 glUnsignedByte True stride 12
       rlEnableVertexAttribute 3
       rlDisableVertexArray
-      pure (Just (Surface (meshFor vao) vao [vbo]))
+      pure (Just (Surface (meshFor vao) vao [toInteger vbo]))
   where
-    n = VS.length verts `div` 4
+    totalWords = sum (map VS.length pieces)
+    wordBytes = sizeOf (0 :: Word32)
+    n = totalWords `div` 4
     stride = 16
     glFloat = 0x1406
     glUnsignedByte = 0x1401

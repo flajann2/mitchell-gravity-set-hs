@@ -15,7 +15,7 @@ import Control.Exception (IOException, try)
 import Control.Monad (foldM, void, when)
 import Data.Maybe (isJust)
 import qualified Data.Vector as V
-import System.Environment (getArgs, getExecutablePath)
+import System.Environment (getArgs, getExecutablePath, lookupEnv)
 import System.IO (BufferMode (LineBuffering), Handle, hClose, hFlush, hPutStrLn, hSetBuffering)
 import System.Process
   ( CreateProcess (close_fds, std_in)
@@ -65,10 +65,13 @@ main = do
 spawnRenderer :: IO (Maybe Handle)
 spawnRenderer = do
   exe <- getExecutablePath
+  -- MGS_RENDER_RTS passes RTS options to the surface window only, e.g.
+  -- MGS_RENDER_RTS=-s to have it print its memory summary when it exits
+  rts <- maybe [] (\o -> ["+RTS"] ++ words o ++ ["-RTS"]) <$> lookupEnv "MGS_RENDER_RTS"
   -- close_fds: the child must not inherit any write end of a pipe (its
   -- own, or one to an earlier surface window), or it would never see
   -- end-of-input when this window closes, and would never exit
-  r <- try (createProcess (proc exe ["--render"]) {std_in = CreatePipe, close_fds = True})
+  r <- try (createProcess (proc exe ("--render" : rts)) {std_in = CreatePipe, close_fds = True})
   case r of
     Right (Just h, _, _, ph) -> do
       hSetBuffering h LineBuffering

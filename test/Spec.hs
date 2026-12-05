@@ -36,6 +36,10 @@ instance Arbitrary Unit where
 fp0 :: FieldParms
 fp0 = fieldParms defaultSimParms
 
+-- | Round to single precision, as the field stores its values.
+single :: Double -> Double
+single x = realToFrac (realToFrac x :: Float)
+
 main :: IO ()
 main = hspec $ do
   describe "MGS.Vec" $ do
@@ -63,7 +67,7 @@ main = hspec $ do
         box = cubeBounds 10
         ball =
           Field box n . VU.fromList $
-            [ 1000 - 100 * norm (index2coord box n (i, j, k))
+            [ realToFrac (1000 - 100 * norm (index2coord box n (i, j, k)))
             | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]
             ]
         corners (Tri a na b nb c nc) = [(a, na), (b, nb), (c, nc)]
@@ -249,7 +253,7 @@ main = hspec $ do
       mapM_
         ( \idx ->
             fieldAt f idx
-              `shouldBe` Just (escapeTime fp0 stars com (PosVel (index2coord b 5 idx) zeroV))
+              `shouldBe` Just (single (escapeTime fp0 stars com (PosVel (index2coord b 5 idx) zeroV)))
         )
         [(0, 0, 0), (4, 1, 2), (2, 2, 2), (4, 4, 4)]
       fieldAt f (5, 0, 0) `shouldBe` Nothing

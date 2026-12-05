@@ -35,7 +35,9 @@ data Field = Field
   { fieldBounds :: !Bounds
   , fieldCube :: !Int
   -- ^ cells per side (at least 2)
-  , fieldIters :: !(VU.Vector Double)
+  , fieldIters :: !(VU.Vector Float)
+  -- ^ stored single precision: half the memory (67 MB rather than 134
+  -- at 256 per side), and far more precision than the surfaces need
   -- ^ fractional escape iterations ('escapeTime'), x fastest then y then z
   }
   deriving (Show)
@@ -74,12 +76,12 @@ renderField fp stars box n
     cell idx = escapeTime fp stars com (PosVel (index2coord box n idx) zeroV)
     -- generated straight into an unboxed vector: no boxed list of the
     -- slice's n^2 values in between
-    slice k = VU.generate (n * n) $ \ij -> let (j, i) = ij `divMod` n in cell (i, j, k)
+    slice k = VU.generate (n * n) $ \ij -> let (j, i) = ij `divMod` n in realToFrac (cell (i, j, k))
     slices = withStrategy (parList rdeepseq) (map slice [0 .. n - 1])
 
 fieldAt :: Field -> Index3 -> Maybe Double
 fieldAt f idx@(i, j, k)
   | any (\m -> m < 0 || m >= n) [i, j, k] = Nothing
-  | otherwise = Just (fieldIters f VU.! linearIndex n idx)
+  | otherwise = Just (realToFrac (fieldIters f VU.! linearIndex n idx))
   where
     n = fieldCube f

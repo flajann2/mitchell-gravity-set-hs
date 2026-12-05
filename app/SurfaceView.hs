@@ -47,16 +47,17 @@ data Pass = Pass
   , passDetail :: !Int
   , passFinal :: !Bool
   , passTris :: !Int
-  , passLayers :: [(Bool, VS.Vector Word32)]
+  , passLayers :: [(Bool, [VS.Vector Word32])]
   -- ^ per surface, inner first: solid?, and its vertices packed for the
-  -- GPU as in 'uploadSurface'
+  -- GPU as in 'uploadSurface', in pieces (one per z-layer)
   }
 
 -- | Fields already computed, by stars, parameters and grid size, so a
 -- change to the number of surfaces (or a return to an earlier detail)
--- reuses them instead of re-running the gravity. At most 'cacheSize'
--- fields, all for the newest stars and parameters: a 256 grid alone is
--- 134 MB.
+-- reuses them instead of re-running the gravity. Only the final-detail
+-- field of the newest job is kept (67 MB at 256 per side); coarse ones
+-- are cheap to recompute and are skipped anyway when the final one is
+-- cached.
 type FieldCache = IORef [(([Star], FieldParms, Int), Field)]
 
 data Shared = Shared
@@ -134,9 +135,9 @@ worker out cache jid job = do
   final <- lookup (cacheKey job finalDetail) <$> readIORef cache
   let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
-    field <- cachedField cache job d
+    field <- cachedField cache job d (d == finalDetail)
     layers <- evaluate (force (computeLayers job field))
-    let tris = sum [VS.length vs `div` wordsPerTri | (_, vs) <- layers]
+    let tris = sum [VS.length v `div` wordsPerTri | (_, vs) <- layers, v <- vs]
         pass = Pass jid d (i == length steps) tris layers
     atomicModifyIORef' out $ \old -> case old of
       Just p | passJob p > jid -> (old, ())
@@ -144,29 +145,23 @@ worker out cache jid job = do
   where
     finalDetail = last (refinements (jobDetail job))
 
-cacheSize :: Int
-cacheSize = 2
-
 cacheKey :: RenderJob -> Int -> ([Star], FieldParms, Int)
 cacheKey job d = (jobStars job, jobParms job, d)
 
 -- | The field for a job at grid size d, from the cache if we have it.
 -- The cache only keeps fields for the newest stars and parameters.
-cachedField :: FieldCache -> RenderJob -> Int -> IO Field
-cachedField cache job d = do
+cachedField :: FieldCache -> RenderJob -> Int -> Bool -> IO Field
+cachedField cache job d keep = do
   let key = cacheKey job d
-      sameSystem ((s, p, _), _) = s == jobStars job && p == jobParms job
   hit <- lookup key <$> readIORef cache
   case hit of
     Just f -> pure f
     Nothing -> do
       -- WHNF of a Field forces its strict, unboxed iteration vector
       f <- evaluate (renderField (jobParms job) (jobStars job) (fieldBox job) d)
-      -- force the whole new list: atomicModifyIORef' only forces its
-      -- head, and an unevaluated tail would keep every older field alive
-      atomicModifyIORef' cache $ \cs ->
-        let cs' = (key, f) : take (cacheSize - 1) (filter sameSystem cs)
-         in length cs' `seq` (cs', ())
+      -- replace the cache outright (a one-element list, so nothing old
+      -- can linger in an unevaluated tail)
+      when keep $ atomicWriteIORef cache [(key, f)]
       pure f
 
 -- | Where to compute the field: a cube around the centre of mass that
@@ -185,19 +180,19 @@ fieldBox job = Bounds (com ^-^ V3 h h h) (com ^+^ V3 h h h)
 -- shells are see-through, fainter and cooler the further out. Each is
 -- packed straight into the GPU's vertex format, layer by layer
 -- ('isoSurfaceWith'), so no boxed list of the whole surface is built.
-computeLayers :: RenderJob -> Field -> [(Bool, VS.Vector Word32)]
+computeLayers :: RenderJob -> Field -> [(Bool, [VS.Vector Word32])]
 computeLayers job field = reverse (zipWith layer [0 ..] levels)
   where
     fp = jobParms job
     levels = isoLevels fp (max 1 (min maxSurfaces (jobSurfaces job)))
     k = length levels
-    layer :: Int -> Double -> (Bool, VS.Vector Word32)
+    layer :: Int -> Double -> (Bool, [VS.Vector Word32])
     layer i lvl =
       let t = if k == 1 then 1 else fromIntegral i / fromIntegral (k - 1)
           inner = i == k - 1
           base = shellColour t
           alpha = byte (if inner then 1 else 0.10 + 0.30 * t)
-       in (inner, isoSurfaceWith (encode base alpha) field lvl)
+       in (inner, isoSurfacePieces (encode base alpha) field lvl)
     -- each vertex: x, y, z as float bits, then r g b a in one word
     encode base alpha (Tri p0 n0 p1 n1 p2 n2) =
       vertex base alpha p0 n0 ++ vertex base alpha p1 n1 ++ vertex base alpha p2 n2

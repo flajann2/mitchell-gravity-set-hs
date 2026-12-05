@@ -10,6 +10,7 @@ module MGS.March
   , Tri (..)
   , isoSurface
   , isoSurfaceWith
+  , isoSurfacePieces
   ) where
 
 import Control.DeepSeq (NFData (..))
@@ -81,8 +82,15 @@ isoSurface f iso = concat (withStrategy (parList rdeepseq) (map (marchLayer f is
 -- it is packed. Packed, a triangle costs tens of bytes instead of the
 -- hundreds its boxed 'Tri' and list cells take.
 isoSurfaceWith :: (Storable a) => (Tri -> [a]) -> Field -> Double -> VS.Vector a
-isoSurfaceWith enc f iso =
-  VS.concat (withStrategy (parList rseq) [pack (marchLayer f iso k) | k <- layers f])
+isoSurfaceWith enc f iso = VS.concat (isoSurfacePieces enc f iso)
+
+-- | 'isoSurfaceWith' without the final join: one packed piece per
+-- z-layer. Joining copies the whole surface, so a consumer that can
+-- take the pieces one by one (a GPU upload) saves that second copy.
+isoSurfacePieces :: (Storable a) => (Tri -> [a]) -> Field -> Double -> [VS.Vector a]
+isoSurfacePieces enc f iso =
+  filter (not . VS.null) $
+    withStrategy (parList rseq) [pack (marchLayer f iso k) | k <- layers f]
   where
     -- a storable vector in WHNF is fully built, so rseq is enough
     pack = VS.fromList . concatMap enc
@@ -98,7 +106,8 @@ marchLayer f iso = layer
     n = fieldCube f
     box = fieldBounds f
     vals = fieldIters f
-    val (i, j, k) = vals VU.! linearIndex n (i, j, k)
+    val :: Index3 -> Double
+    val (i, j, k) = realToFrac (vals VU.! linearIndex n (i, j, k))
     pos = index2coord box n
 
     -- outward normal: down the gradient of the field
