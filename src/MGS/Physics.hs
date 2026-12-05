@@ -24,15 +24,15 @@ import Data.List (foldl')
 import MGS.Vec
 
 data Star = Star
-  { starMass :: !Double
-  , starPos :: !V3
+  { starMass :: {-# UNPACK #-} !Double
+  , starPos :: {-# UNPACK #-} !V3
   }
   deriving (Eq, Show, Read)
 
 -- | A free point mass: position and velocity together.
 data PosVel = PosVel
-  { pvPos :: !V3
-  , pvVel :: !V3
+  { pvPos :: {-# UNPACK #-} !V3
+  , pvVel :: {-# UNPACK #-} !V3
   }
   deriving (Eq, Show)
 

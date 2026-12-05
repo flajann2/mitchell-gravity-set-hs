@@ -72,7 +72,9 @@ renderField fp stars box n
   where
     com = centerOfMass stars
     cell idx = escapeTime fp stars com (PosVel (index2coord box n idx) zeroV)
-    slice k = VU.fromList [cell (i, j, k) | j <- [0 .. n - 1], i <- [0 .. n - 1]]
+    -- generated straight into an unboxed vector: no boxed list of the
+    -- slice's n^2 values in between
+    slice k = VU.generate (n * n) $ \ij -> let (j, i) = ij `divMod` n in cell (i, j, k)
     slices = withStrategy (parList rdeepseq) (map slice [0 .. n - 1])
 
 fieldAt :: Field -> Index3 -> Maybe Double

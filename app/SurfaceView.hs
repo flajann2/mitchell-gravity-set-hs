@@ -23,7 +23,9 @@ import Control.Monad (forM, forM_, void, when)
 import Data.IORef
 import Data.Maybe (catMaybes)
 import qualified Data.Vector.Storable as VS
-import Data.Word (Word8)
+import Data.Bits (shiftL, (.|.))
+import Data.Word (Word32)
+import GHC.Float (castFloatToWord32)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.IO (hIsEOF, stdin)
 import System.Posix.Process (exitImmediately, getParentProcessID)
@@ -45,13 +47,16 @@ data Pass = Pass
   , passDetail :: !Int
   , passFinal :: !Bool
   , passTris :: !Int
-  , passLayers :: [(Bool, VS.Vector Float, VS.Vector Word8)]
-  -- ^ per surface, inner first: solid?, x y z positions, r g b a colours
+  , passLayers :: [(Bool, VS.Vector Word32)]
+  -- ^ per surface, inner first: solid?, and its vertices packed for the
+  -- GPU as in 'uploadSurface'
   }
 
 -- | Fields already computed, by stars, parameters and grid size, so a
 -- change to the number of surfaces (or a return to an earlier detail)
--- reuses them instead of re-running the gravity.
+-- reuses them instead of re-running the gravity. At most 'cacheSize'
+-- fields, all for the newest stars and parameters: a 256 grid alone is
+-- 134 MB.
 type FieldCache = IORef [(([Star], FieldParms, Int), Field)]
 
 data Shared = Shared
@@ -123,23 +128,33 @@ watchdog st = do
 -- finishes. A pass only replaces one for the same or an older job, so a
 -- stale worker that is still winding down can never hide a newer pass.
 worker :: IORef (Maybe Pass) -> FieldCache -> Int -> RenderJob -> IO ()
-worker out cache jid job =
+worker out cache jid job = do
+  -- with the final field cached (only the surfaces changed, say) the
+  -- coarse passes would just be thrown away: go straight to it
+  final <- lookup (cacheKey job finalDetail) <$> readIORef cache
+  let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
     field <- cachedField cache job d
     layers <- evaluate (force (computeLayers job field))
-    let tris = sum [VS.length ps `div` 9 | (_, ps, _) <- layers]
+    let tris = sum [VS.length vs `div` wordsPerTri | (_, vs) <- layers]
         pass = Pass jid d (i == length steps) tris layers
     atomicModifyIORef' out $ \old -> case old of
       Just p | passJob p > jid -> (old, ())
       _ -> (Just pass, ())
   where
-    steps = refinements (jobDetail job)
+    finalDetail = last (refinements (jobDetail job))
+
+cacheSize :: Int
+cacheSize = 2
+
+cacheKey :: RenderJob -> Int -> ([Star], FieldParms, Int)
+cacheKey job d = (jobStars job, jobParms job, d)
 
 -- | The field for a job at grid size d, from the cache if we have it.
 -- The cache only keeps fields for the newest stars and parameters.
 cachedField :: FieldCache -> RenderJob -> Int -> IO Field
 cachedField cache job d = do
-  let key = (jobStars job, jobParms job, d)
+  let key = cacheKey job d
       sameSystem ((s, p, _), _) = s == jobStars job && p == jobParms job
   hit <- lookup key <$> readIORef cache
   case hit of
@@ -147,7 +162,11 @@ cachedField cache job d = do
     Nothing -> do
       -- WHNF of a Field forces its strict, unboxed iteration vector
       f <- evaluate (renderField (jobParms job) (jobStars job) (fieldBox job) d)
-      atomicModifyIORef' cache $ \cs -> ((key, f) : take 7 (filter sameSystem cs), ())
+      -- force the whole new list: atomicModifyIORef' only forces its
+      -- head, and an unevaluated tail would keep every older field alive
+      atomicModifyIORef' cache $ \cs ->
+        let cs' = (key, f) : take (cacheSize - 1) (filter sameSystem cs)
+         in length cs' `seq` (cs', ())
       pure f
 
 -- | Where to compute the field: a cube around the centre of mass that
@@ -164,29 +183,37 @@ fieldBox job = Bounds (com ^-^ V3 h h h) (com ^+^ V3 h h h)
 -- | The surfaces of a field, inner first. The innermost wraps the
 -- points that never escape (the set itself) and is solid; the outer
 -- shells are see-through, fainter and cooler the further out. Each is
--- packed straight into the vectors the GPU takes.
-computeLayers :: RenderJob -> Field -> [(Bool, VS.Vector Float, VS.Vector Word8)]
+-- packed straight into the GPU's vertex format, layer by layer
+-- ('isoSurfaceWith'), so no boxed list of the whole surface is built.
+computeLayers :: RenderJob -> Field -> [(Bool, VS.Vector Word32)]
 computeLayers job field = reverse (zipWith layer [0 ..] levels)
   where
     fp = jobParms job
     levels = isoLevels fp (max 1 (min maxSurfaces (jobSurfaces job)))
     k = length levels
-    layer :: Int -> Double -> (Bool, VS.Vector Float, VS.Vector Word8)
+    layer :: Int -> Double -> (Bool, VS.Vector Word32)
     layer i lvl =
       let t = if k == 1 then 1 else fromIntegral i / fromIntegral (k - 1)
           inner = i == k - 1
           base = shellColour t
           alpha = byte (if inner then 1 else 0.10 + 0.30 * t)
-          tris = isoSurface field lvl
-       in ( inner
-          , VS.fromList (concatMap positions tris)
-          , VS.fromList (concatMap (colours base alpha) tris)
-          )
-    positions (Tri p0 _ p1 _ p2 _) = concatMap xyz [p0, p1, p2]
-    xyz (V3 x y z) = [realToFrac x, realToFrac y, realToFrac z]
-    colours base alpha (Tri _ n0 _ n1 _ n2) = concatMap (rgba base alpha) [n0, n1, n2]
-    rgba base alpha nv = let RGB r g b = shade base nv in [byte r, byte g, byte b, alpha]
+       in (inner, isoSurfaceWith (encode base alpha) field lvl)
+    -- each vertex: x, y, z as float bits, then r g b a in one word
+    encode base alpha (Tri p0 n0 p1 n1 p2 n2) =
+      vertex base alpha p0 n0 ++ vertex base alpha p1 n1 ++ vertex base alpha p2 n2
+    vertex base alpha (V3 x y z) nv =
+      let RGB r g b = shade base nv
+       in [float x, float y, float z, rgba (byte r) (byte g) (byte b) alpha]
+    float = castFloatToWord32 . realToFrac
+    -- little-endian: r is the first byte in memory, as the GPU reads it
+    rgba r g b a = r .|. (g `shiftL` 8) .|. (b `shiftL` 16) .|. (a `shiftL` 24)
+    byte :: Float -> Word32
     byte x = fromIntegral (round (255 * clamp01 x) :: Int)
+
+-- | Packed words per vertex and per triangle (see 'uploadSurface').
+wordsPerVertex, wordsPerTri :: Int
+wordsPerVertex = 4
+wordsPerTri = 3 * wordsPerVertex
 
 -- | Outermost to innermost: deep blue, violet, teal, green, amber, and
 -- a hot gold-white for the set.
@@ -235,7 +262,7 @@ stepView st _window v0 = do
     Just pass
       | passJob pass == vJobId v1 -> do
           mapM_ (unloadSurface . snd) (vSurfaces v1)
-          ups <- forM (passLayers pass) $ \(solid, ps, cs) -> fmap ((,) solid) <$> uploadSurface ps cs
+          ups <- forM (passLayers pass) $ \(solid, vs) -> fmap ((,) solid) <$> uploadSurface vs
           pure
             v1
               { vSurfaces = catMaybes ups

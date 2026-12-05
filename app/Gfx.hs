@@ -46,10 +46,10 @@ module Gfx
   ) where
 
 import qualified Data.Vector.Storable as VS
-import Data.Word (Word8)
+import Data.Word (Word32)
 import Foreign.Marshal.Utils (fromBool)
 import Foreign.Ptr (castPtr)
-import Foreign.Storable (Storable, sizeOf)
+import Foreign.Storable (sizeOf)
 import Raylib.Core
   ( beginBlendMode
   , clearBackground
@@ -301,36 +301,35 @@ type SurfaceMaterial = Material
 loadSurfaceMaterial :: IO SurfaceMaterial
 loadSurfaceMaterial = loadMaterialDefault
 
--- | Upload triangles: positions as x y z floats and colours as r g b a
--- bytes, three vertices per triangle. Nothing when there are none.
--- Must run on the drawing (GL) thread.
-uploadSurface :: VS.Vector Float -> VS.Vector Word8 -> IO (Maybe Surface)
-uploadSurface pos cols
+-- | Upload triangles, three vertices each, interleaved in one buffer of
+-- 32-bit words: per vertex x, y, z (float bits) then one word of r g b
+-- a bytes, 16 bytes in all. Nothing when there are none. Must run on
+-- the drawing (GL) thread.
+uploadSurface :: VS.Vector Word32 -> IO (Maybe Surface)
+uploadSurface verts
   | n == 0 = pure Nothing
   | otherwise = do
       vao <- rlLoadVertexArray
       _ <- rlEnableVertexArray vao
+      vbo <- VS.unsafeWith verts $ \p ->
+        toInteger
+          <$> c'rlLoadVertexBuffer
+            (castPtr p)
+            (fromIntegral (VS.length verts * sizeOf (0 :: Word32)))
+            (fromBool False)
       -- raylib's default shader takes position at location 0 and colour
       -- at location 3; texcoord and normal fall back to their defaults
-      posVbo <- buffer pos
-      rlSetVertexAttribute 0 3 glFloat False 0 0
+      rlSetVertexAttribute 0 3 glFloat False stride 0
       rlEnableVertexAttribute 0
-      colVbo <- buffer cols
-      rlSetVertexAttribute 3 4 glUnsignedByte True 0 0
+      rlSetVertexAttribute 3 4 glUnsignedByte True stride 12
       rlEnableVertexAttribute 3
       rlDisableVertexArray
-      pure (Just (Surface (meshFor vao) vao [posVbo, colVbo]))
+      pure (Just (Surface (meshFor vao) vao [vbo]))
   where
-    n = VS.length pos `div` 3
+    n = VS.length verts `div` 4
+    stride = 16
     glFloat = 0x1406
     glUnsignedByte = 0x1401
-    buffer :: (Storable a) => VS.Vector a -> IO Integer
-    buffer v = VS.unsafeWith v $ \p ->
-      toInteger
-        <$> c'rlLoadVertexBuffer
-          (castPtr p)
-          (fromIntegral (VS.length v * sizeOf (VS.head v)))
-          (fromBool False)
     meshFor vao =
       Mesh
         { mesh'vertexCount = n

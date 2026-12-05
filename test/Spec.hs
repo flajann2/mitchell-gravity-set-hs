@@ -3,6 +3,7 @@ module Main (main) where
 
 import Data.List (nub, sort)
 import qualified Data.Vector as V
+import qualified Data.Vector.Storable as VS
 import qualified Data.Vector.Unboxed as VU
 import Test.Hspec
 import Test.QuickCheck
@@ -76,6 +77,9 @@ main = hspec $ do
       all (\(_, nv) -> approx (norm nv) 1) surf `shouldBe` True
     it "is empty when the level is above every value" $
       isoSurface ball 5000 `shouldBe` []
+    it "packs the same triangles, in the same order, with isoSurfaceWith" $ do
+      let enc (Tri a na b _ c _) = [x | V3 px py pz <- [a, na, b, c], x <- [px, py, pz]]
+      VS.toList (isoSurfaceWith enc ball 500) `shouldBe` concatMap enc (isoSurface ball 500)
 
   describe "MGS.Surface" $ do
     let fp = fieldParms defaultSimParms

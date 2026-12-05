@@ -19,6 +19,7 @@ module MGS.Simulation
   , pickRadius
   ) where
 
+import Control.DeepSeq (deepseq)
 import Data.List (sortOn)
 import Data.Maybe (listToMaybe)
 import Control.Parallel.Strategies (parListChunk, rdeepseq, withStrategy)
@@ -30,8 +31,10 @@ import MGS.Physics
 import MGS.Vec
 
 data Sim = Sim
-  { simStars :: [Star]
-  , simFpms :: V.Vector PosVel
+  { simStars :: ![Star]
+  , simFpms :: !(V.Vector PosVel)
+  -- ^ kept fully evaluated (see 'stepSim'): lazy, it piled up a chain
+  -- of unevaluated steps whenever nothing drew the arrows
   , simCube :: !Int
   , simParms :: !SimParms
   , simRunning :: !Bool
@@ -68,8 +71,11 @@ initialFpms range n =
 
 -- | Advance every FPM by one Euler step, in parallel.
 stepSim :: Sim -> Sim
-stepSim s = s {simFpms = V.fromList stepped}
+stepSim s = v `deepseq` s {simFpms = v}
   where
+    -- a boxed vector's elements stay thunks unless forced, and each
+    -- would hold on to the previous frame's vector
+    v = V.fromList stepped
     fp = fieldParms (simParms s)
     stars = simStars s
     stepped =
