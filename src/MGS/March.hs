@@ -66,7 +66,7 @@ isoSurface f iso
   where
     n = fieldCube f
     box = fieldBounds f
-    vals = VU.map fromIntegral (fieldIters f) :: VU.Vector Double
+    vals = fieldIters f
     val (i, j, k) = vals VU.! linearIndex n (i, j, k)
     pos = index2coord box n
 

@@ -62,7 +62,7 @@ main = hspec $ do
         box = cubeBounds 10
         ball =
           Field box n . VU.fromList $
-            [ 1000 - round (100 * norm (index2coord box n (i, j, k)))
+            [ 1000 - 100 * norm (index2coord box n (i, j, k))
             | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]
             ]
         corners (Tri a na b nb c nc) = [(a, na), (b, nb), (c, nc)]
@@ -139,6 +139,20 @@ main = hspec $ do
     it "counts the steps taken before escaping" $ do
       let fp = fp0 {deltaT = 1, escapeRadius = 10}
       escapeIterations fp [] zeroV (PosVel zeroV (V3 3 0 0)) `shouldBe` 4
+    it "interpolates where in the last step the point escaped" $ do
+      -- at 9 after step 3, at 12 after step 4: radius 10 is a third of the way
+      let fp = fp0 {deltaT = 1, escapeRadius = 10}
+      escapeTime fp [] zeroV (PosVel zeroV (V3 3 0 0)) `shouldSatisfy` approx (3 + 1 / 3)
+    it "gives the limit or 0 at the extremes, like escapeIterations" $ do
+      escapeTime fp0 [] zeroV (PosVel zeroV zeroV) `shouldBe` fromIntegral (iterLimit fp0)
+      escapeTime fp0 [] zeroV (PosVel (V3 500 0 0) zeroV) `shouldBe` 0
+    it "lies within the last whole step counted" $
+      property $ \(p :: V3) ->
+        let stars = defaultArrangement Tetrahedron
+            com = centerOfMass stars
+            n = escapeIterations fp0 stars com (PosVel p zeroV)
+            t = escapeTime fp0 stars com (PosVel p zeroV)
+         in if n == 0 then t == 0 else t > fromIntegral n - 1 && t <= fromIntegral n
     it "trajectory starts at the initial state" $
       head (trajectory fp0 [star] (PosVel (V3 1 2 3) zeroV)) `shouldBe` PosVel (V3 1 2 3) zeroV
 
@@ -222,7 +236,7 @@ main = hspec $ do
         coord2index box 10 (index2coord box 10 idx) == Just idx
     it "rejects coordinates outside the box" $
       coord2index box 10 (V3 17 0 0) `shouldBe` Nothing
-    it "renders a field consistent with escapeIterations" $ do
+    it "renders a field consistent with escapeTime" $ do
       let stars = defaultArrangement Tetrahedron
           b = cubeBounds 60
           f = renderField fp0 stars b 5
@@ -231,7 +245,7 @@ main = hspec $ do
       mapM_
         ( \idx ->
             fieldAt f idx
-              `shouldBe` Just (escapeIterations fp0 stars com (PosVel (index2coord b 5 idx) zeroV))
+              `shouldBe` Just (escapeTime fp0 stars com (PosVel (index2coord b 5 idx) zeroV))
         )
         [(0, 0, 0), (4, 1, 2), (2, 2, 2), (4, 4, 4)]
       fieldAt f (5, 0, 0) `shouldBe` Nothing

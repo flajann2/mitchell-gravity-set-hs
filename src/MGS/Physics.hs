@@ -15,6 +15,7 @@ module MGS.Physics
   , eulerStep
   , trajectory
   , escapeIterations
+  , escapeTime
   ) where
 
 import Control.DeepSeq (NFData (..))
@@ -122,3 +123,26 @@ escapeIterations fp stars com = go 0
     go !i pv
       | i >= limit || norm (pvPos pv ^-^ com) > er = i
       | otherwise = go (i + 1) (eulerStep fp stars pv)
+
+-- | 'escapeIterations' made continuous: when the point crosses the
+-- escape radius during step @i@, interpolate where in that step it
+-- crossed, from its distance just before and just after. The result
+-- lies in (i - 1, i], so whole-number levels mean the same as before,
+-- but neighbouring starting points get neighbouring values instead of
+-- jumping a whole step, and iso-surfaces come out smooth rather than
+-- terraced. 0 if the point starts outside, the iteration limit if it
+-- never escapes.
+escapeTime :: FieldParms -> [Star] -> V3 -> PosVel -> Double
+escapeTime fp stars com = go 0 Nothing
+  where
+    limit = iterLimit fp
+    er = escapeRadius fp
+    go :: Int -> Maybe Double -> PosVel -> Double
+    go !i prev pv
+      | d > er = case prev of
+          Nothing -> 0
+          Just dp -> fromIntegral (i - 1) + (er - dp) / (d - dp)
+      | i >= limit = fromIntegral limit
+      | otherwise = go (i + 1) (Just d) (eulerStep fp stars pv)
+      where
+        d = norm (pvPos pv ^-^ com)

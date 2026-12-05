@@ -1,6 +1,6 @@
 -- | The Mitchell Gravity Set itself: a cube of grid cells, each holding
--- the number of iterations a free point mass starting there at rest
--- took to escape (or the iteration limit).
+-- how many iterations a free point mass starting there at rest took to
+-- escape, as a fractional 'escapeTime' (or the iteration limit).
 --
 -- Ported from the C++ @Field@ / @StarField@. The C++ never finished
 -- @render_with_callback@; 'renderField' completes it, in parallel.
@@ -35,8 +35,8 @@ data Field = Field
   { fieldBounds :: !Bounds
   , fieldCube :: !Int
   -- ^ cells per side (at least 2)
-  , fieldIters :: !(VU.Vector Int)
-  -- ^ escape iterations, x fastest then y then z
+  , fieldIters :: !(VU.Vector Double)
+  -- ^ fractional escape iterations ('escapeTime'), x fastest then y then z
   }
   deriving (Show)
 
@@ -71,11 +71,11 @@ renderField fp stars box n
   | otherwise = Field box n (VU.concat slices)
   where
     com = centerOfMass stars
-    cell idx = escapeIterations fp stars com (PosVel (index2coord box n idx) zeroV)
+    cell idx = escapeTime fp stars com (PosVel (index2coord box n idx) zeroV)
     slice k = VU.fromList [cell (i, j, k) | j <- [0 .. n - 1], i <- [0 .. n - 1]]
     slices = withStrategy (parList rdeepseq) (map slice [0 .. n - 1])
 
-fieldAt :: Field -> Index3 -> Maybe Int
+fieldAt :: Field -> Index3 -> Maybe Double
 fieldAt f idx@(i, j, k)
   | any (\m -> m < 0 || m >= n) [i, j, k] = Nothing
   | otherwise = Just (fieldIters f VU.! linearIndex n idx)
