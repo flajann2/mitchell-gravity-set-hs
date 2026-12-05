@@ -11,6 +11,7 @@ import qualified Data.Vector as V
 import Text.Printf (printf)
 
 import Gfx
+import Palette
 import MGS.Arrangements
 import MGS.Config
 import MGS.Physics
@@ -41,43 +42,79 @@ step app0 = do
         | otherwise = sim1
       app2 = app1 {appSim = sim2}
   frame background $ do
+    sky cam
     scene3D cam (drawScene app2)
     (w, _) <- screenSize
     panel (w - panelWidth) app2
 
 -- * The 3D view ------------------------------------------------------
 
-background, gridColour, starColour, selectedColour, sunColour :: Color
-background = rgb 12 12 24
-gridColour = rgb 60 60 90
-starColour = rgb 90 140 255
-selectedColour = rgb 255 230 60
-sunColour = rgb 255 187 0
+background, gridColour :: Color
+background = rgb 8 10 22
+gridColour = rgb 70 70 110
+
+selectedTint, sunTint, fogTint :: RGB
+selectedTint = RGB 1.00 0.85 0.25
+sunTint = RGB 1.00 0.70 0.10
+-- | What distant things fade towards; close to the sky's horizon colour.
+fogTint = RGB 0.10 0.08 0.18
 
 drawScene :: App -> IO ()
 drawScene app = do
   boxWires (realToFrac (2 * worldRange)) gridColour
   let sim = appSim app
-  mapM_ (drawStar (appSel app)) (zip [0 ..] (simStars sim))
-  when (appShowCenter app) $ sphere (centerOfMass (simStars sim)) 3 sunColour
-  when (appShowArrows app) $ V.mapM_ drawFpm (simFpms sim)
+      cam = appCam app
+      light = lightDir cam
+      eye = camPos cam
+      stars = zip [0 ..] (simStars sim)
+      com = centerOfMass (simStars sim)
+  mapM_ (drawStar light (appSel app)) stars
+  when (appShowCenter app) $ litSphere light com 3 sunTint
+  when (appShowArrows app) $ V.mapM_ (drawFpm light eye) (simFpms sim)
+  glowPass $ do
+    mapM_ (starGlow (appSel app)) stars
+    when (appShowCenter app) $ glow com 3 1.2 sunTint
 
-drawStar :: StarSel -> (Int, Star) -> IO ()
-drawStar sel (i, Star _ p) = sphere p 4 colour
+-- | Stars are coloured by mass, like stellar temperature: light ones
+-- red-orange, heavy ones blue-white. The selected star turns gold.
+starRGB :: StarSel -> Int -> Star -> RGB
+starRGB sel i (Star m _)
+  | sel == OneStar i = selectedTint
+  | otherwise = starTint (realToFrac (logBase 500 (max 1 (m / 100))))
+
+drawStar :: V3 -> StarSel -> (Int, Star) -> IO ()
+drawStar light sel (i, s@(Star _ p)) = litSphere light p 4 (starRGB sel i s)
+
+starGlow :: StarSel -> (Int, Star) -> IO ()
+starGlow sel (i, s@(Star _ p)) = glow p 4 strength (starRGB sel i s)
   where
-    colour = if sel == OneStar i then selectedColour else starColour
+    strength = if sel == OneStar i then 1.6 else 1
 
--- | Arrows point along the velocity, brighter when faster
--- (the Qt version used a black-to-white gradient).
-drawFpm :: PosVel -> IO ()
-drawFpm (PosVel p v)
-  | speed < 1e-9 = sphere p 0.6 (shade 0.3)
-  | otherwise = arrow p (p ^+^ (len *^ normalize v)) 0.35 (shade (min 1 (0.3 + speed / 5)))
+-- | Arrows point along the velocity and are coloured by speed (blue
+-- when slow, through green and yellow, to red when fast). The shaft is
+-- darker than the head, arrows facing the light are brighter, and
+-- everything fades into the background with distance from the camera.
+drawFpm :: V3 -> V3 -> PosVel -> IO ()
+drawFpm light eye (PosVel p v)
+  | speed < 1e-9 = sphere p 0.6 (toColor (depth (scale 0.6 (heat 0))))
+  | otherwise =
+      arrowShaded p (p ^+^ (len *^ dir)) 0.35 (depth (scale facing base))
   where
     speed = norm v
+    dir = normalize v
     len = min 12 (4 + speed * 2)
-    shade :: Double -> Color
-    shade t = let c = round (255 * t) in rgb c c c
+    base = heat (realToFrac (min 1 (speed / 6)))
+    facing = realToFrac (0.6 + 0.4 * abs (dot dir light))
+    -- 0 at the near side of the world cube, 1 at the far side
+    camDist = norm eye
+    far = realToFrac (clamp01' ((norm (p ^-^ eye) - (camDist - worldRange * 1.7)) / (worldRange * 3.4)))
+    depth c = mix (0.75 * far) (scale (1 - 0.4 * far) c) fogTint
+    clamp01' :: Double -> Double
+    clamp01' = max 0 . min 1
+
+arrowShaded :: V3 -> V3 -> Float -> RGB -> IO ()
+arrowShaded p tip radius col =
+  arrow p tip radius (toColor (scale 0.6 col)) (toColor (mix 0.25 col white))
 
 -- * The config panel ---------------------------------------------------
 

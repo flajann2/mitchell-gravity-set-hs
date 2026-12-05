@@ -4,6 +4,9 @@
 --
 -- Written against the h-raylib 5.5.3 API (where guiSliderBar returns
 -- an (edited, value) pair). Not yet compiled: see the README.
+--
+-- The sky, glow and lit-sphere helpers additionally use getWorldToScreen,
+-- blend modes and the rlgl depth-mask calls, all present in h-raylib 5.5.
 module Gfx
   ( Color
   , rgb
@@ -14,6 +17,14 @@ module Gfx
   , defaultOrbit
   , updateOrbit
   , sphere
+  , litSphere
+  , glowPass
+  , glow
+  , sky
+  , camPos
+  , lightDir
+  , toColor
+  , toColorA
   , arrow
   , boxWires
   , text
@@ -24,24 +35,36 @@ module Gfx
   ) where
 
 import Raylib.Core
-  ( clearBackground
+  ( beginBlendMode
+  , clearBackground
+  , endBlendMode
   , getMouseDelta
   , getMouseWheelMove
   , getScreenHeight
   , getScreenWidth
+  , getWorldToScreen
   , isMouseButtonDown
   , setConfigFlags
   , windowShouldClose
   )
-import Raylib.Core.Models (drawCubeWires, drawCylinderEx, drawSphere)
+import Raylib.Core.Models (drawCubeWires, drawCylinderEx, drawSphere, drawSphereEx)
+import Raylib.Core.Shapes
+  ( drawCircleGradient
+  , drawCircleV
+  , drawRectangle
+  , drawRectangleGradientV
+  )
 import Raylib.Core.Text (drawText)
 -- Imported whole: in h-raylib 5.5 Vector2/Vector3 are pattern synonyms,
 -- so an explicit import list would need PatternSynonyms syntax.
 import Raylib.Types
 import Raylib.Util (drawing, mode3D, withWindow)
 import Raylib.Util.GUI (guiButton, guiGroupBox, guiSliderBar)
+import Raylib.Util.RLGL (rlDisableDepthMask, rlDrawRenderBatchActive, rlEnableDepthMask)
 
-import MGS.Vec (V3 (..))
+import MGS.Vec (V3 (..), cross, dot, normalize, (*^), (^+^), (^-^))
+import Palette (RGB (..), clamp01)
+import qualified Palette as P
 
 rgb :: Int -> Int -> Int -> Color
 rgb r g b = Color (fromIntegral r) (fromIntegral g) (fromIntegral b) 255
@@ -91,10 +114,17 @@ updateOrbit c = do
 clampF :: Float -> Float -> Float -> Float
 clampF lo hi = max lo . min hi
 
+-- | Where the orbiting camera sits in world space.
+camPos :: OrbitCam -> V3
+camPos (OrbitCam yaw pitch dist) =
+  V3 (d * cos p * cos y) (d * sin p) (d * cos p * sin y)
+  where
+    (y, p, d) = (realToFrac yaw, realToFrac pitch, realToFrac dist)
+
 toCamera :: OrbitCam -> Camera3D
-toCamera (OrbitCam yaw pitch dist) =
+toCamera cam =
   Camera3D
-    (Vector3 (dist * cos pitch * cos yaw) (dist * sin pitch) (dist * cos pitch * sin yaw))
+    (v3 (camPos cam))
     (Vector3 0 0 0)
     (Vector3 0 1 0)
     45
@@ -109,14 +139,149 @@ v3 (V3 x y z) = Vector3 (realToFrac x) (realToFrac y) (realToFrac z)
 sphere :: V3 -> Float -> Color -> IO ()
 sphere p r = drawSphere (v3 p) r
 
--- | An arrow from @p@ to @tip@: a thin shaft and a cone head.
-arrow :: V3 -> V3 -> Float -> Color -> IO ()
-arrow p tip radius col = do
+toColor :: RGB -> Color
+toColor = toColorA 1
+
+toColorA :: Float -> RGB -> Color
+toColorA a (RGB r g b) = Color (byte r) (byte g) (byte b) (byte a)
+  where
+    byte x = fromIntegral (round (255 * clamp01 x) :: Int)
+
+-- * Lighting --------------------------------------------------------
+
+-- | Unit vector towards the light: a key light over the viewer's left
+-- shoulder, so it turns with the camera and highlights stay in view.
+lightDir :: OrbitCam -> V3
+lightDir cam = normalize (back ^+^ 0.7 *^ up ^-^ 0.6 *^ right)
+  where
+    back = normalize (camPos cam) -- from the scene towards the viewer
+    right = normalize (cross (V3 0 1 0) back)
+    up = cross back right
+
+-- | A sphere that looks lit: raylib's immediate-mode spheres carry no
+-- normals, so instead of a shader we stack slightly smaller, brighter
+-- spheres shifted towards the light. Each pokes out of the one below
+-- as a cap of the given half-angle, giving a shadowed limb, a
+-- gradient and a specular spot.
+litSphere :: V3 -> V3 -> Float -> RGB -> IO ()
+litSphere light p r base = do
+  drawSphereEx (v3 p) r 18 18 (toColor (P.scale 0.28 base))
+  mapM_ layer
+    [ (70, 0.97, P.scale 0.55 base)
+    , (50, 0.92, P.scale 0.85 base)
+    , (32, 0.84, P.mix 0.35 base P.white)
+    , (14, 0.65, P.mix 0.85 base P.white)
+    ]
+  where
+    layer :: (Double, Double, RGB) -> IO ()
+    layer (deg, rho, col) =
+      let th = deg * pi / 180
+          rd = realToFrac r :: Double
+          -- offset so the inner sphere meets the outer one at angle th
+          off = rd * (cos th - sqrt (max 0 (rho * rho - sin th * sin th)))
+       in drawSphereEx (v3 (p ^+^ off *^ light)) (realToFrac rho * r) 18 18 (toColor col)
+
+-- | Draw translucent, additive things (glows) after the solid scene,
+-- without writing depth so they never hide what is behind them.
+glowPass :: IO () -> IO ()
+glowPass body = do
+  rlDrawRenderBatchActive
+  rlDisableDepthMask
+  beginBlendMode BlendAdditive
+  body
+  endBlendMode
+  rlDrawRenderBatchActive
+  rlEnableDepthMask
+
+-- | A soft halo of nested additive shells around a sphere of radius r.
+-- Only meaningful inside 'glowPass'.
+glow :: V3 -> Float -> Float -> RGB -> IO ()
+glow p r strength col =
+  mapM_ shell [(1.5, 0.30), (2.2, 0.16), (3.2, 0.08), (4.6, 0.04)]
+  where
+    shell (k, a) = drawSphereEx (v3 p) (r * k) 12 12 (toColorA (a * strength) col)
+
+-- * Sky ---------------------------------------------------------------
+
+-- | The backdrop, drawn in 2D before the 3D scene. A zenith-to-horizon-
+-- to-nadir gradient whose horizon rises and falls with the camera
+-- pitch, nebula glows and faint background stars fixed to directions
+-- in the world, so the whole sky turns as the camera orbits.
+sky :: OrbitCam -> IO ()
+sky cam = do
+  (w, h) <- screenSize
+  let OrbitCam _ pitch _ = cam
+      fovHalf = pi / 8 -- half of the 45 degree vertical field of view
+      horizonY = h / 2 - (h / 2) * tan (clampF (-1.45) 1.45 pitch) / tan fovHalf
+      band = h * 0.55
+      zenith = RGB 0.02 0.02 0.07
+      horizon = RGB 0.13 0.08 0.22
+      nadir = RGB 0.03 0.05 0.09
+      iw = round w
+      topH = round (horizonY - band)
+  if topH > 0 then drawRectangle 0 0 iw topH (toColor zenith) else pure ()
+  drawRectangleGradientV 0 (round (horizonY - band)) iw (round band) (toColor zenith) (toColor horizon)
+  drawRectangleGradientV 0 (round horizonY) iw (round band) (toColor horizon) (toColor nadir)
+  let botY = round (horizonY + band)
+      botH = round h - botY
+  if botH > 0 then drawRectangle 0 botY iw botH (toColor nadir) else pure ()
+
+  let eye = camPos cam
+      fwd = normalize (V3 0 0 0 ^-^ eye)
+      onSky dir = do
+        Vector2 x y <- getWorldToScreen (v3 (eye ^+^ 2000 *^ dir)) (toCamera cam)
+        pure (x, y, dot dir fwd)
+  mapM_ (nebula onSky h) nebulae
+  mapM_ (speck onSky) skyStars
+
+nebula :: (V3 -> IO (Float, Float, Double)) -> Float -> (V3, Float, RGB) -> IO ()
+nebula onSky h (dir, size, col) = do
+  (x, y, facing) <- onSky (normalize dir)
+  let a = realToFrac (min 1 (facing * 2.5)) * 0.35
+  if facing > 0.02
+    then drawCircleGradient (round x) (round y) (size * h) (toColorA a col) (toColorA 0 col)
+    else pure ()
+
+nebulae :: [(V3, Float, RGB)]
+nebulae =
+  [ (V3 1 0.35 0.2, 0.9, RGB 0.55 0.20 0.70)
+  , (V3 (-0.6) (-0.2) 0.9, 0.8, RGB 0.10 0.45 0.55)
+  , (V3 0.1 0.5 (-1), 0.7, RGB 0.70 0.40 0.15)
+  , (V3 (-0.9) 0.6 (-0.4), 0.6, RGB 0.20 0.25 0.70)
+  ]
+
+speck :: (V3 -> IO (Float, Float, Double)) -> (V3, Float) -> IO ()
+speck onSky (dir, bright) = do
+  (x, y, facing) <- onSky dir
+  if facing > 0.05
+    then drawCircleV (Vector2 x y) (0.6 + bright) (toColorA (0.25 + 0.5 * bright) (RGB 0.85 0.88 1))
+    else pure ()
+
+-- | Fixed pseudo-random directions on the sphere, with a brightness.
+skyStars :: [(V3, Float)]
+skyStars = take 350 (go (12345 :: Int))
+  where
+    next s = (s * 1103515245 + 12345) `mod` 2147483648
+    unit s = fromIntegral s / 2147483648 :: Double
+    go s0 =
+      let s1 = next s0
+          s2 = next s1
+          s3 = next s2
+          z = 2 * unit s1 - 1
+          phi = 2 * pi * unit s2
+          rxy = sqrt (1 - z * z)
+          b = realToFrac (unit s3) ^ (3 :: Int)
+       in (V3 (rxy * cos phi) z (rxy * sin phi), b) : go s3
+
+-- | An arrow from @p@ to @tip@: a thin shaft and a cone head, each
+-- with its own colour.
+arrow :: V3 -> V3 -> Float -> Color -> Color -> IO ()
+arrow p tip radius shaftCol headCol = do
   let V3 px py pz = p
       V3 tx ty tz = tip
       neck = V3 (px + 0.7 * (tx - px)) (py + 0.7 * (ty - py)) (pz + 0.7 * (tz - pz))
-  drawCylinderEx (v3 p) (v3 neck) radius radius 6 col
-  drawCylinderEx (v3 neck) (v3 tip) (radius * 2.5) 0 8 col
+  drawCylinderEx (v3 p) (v3 neck) radius radius 6 shaftCol
+  drawCylinderEx (v3 neck) (v3 tip) (radius * 2.5) 0 8 headCol
 
 boxWires :: Float -> Color -> IO ()
 boxWires side = drawCubeWires (Vector3 0 0 0) side side side

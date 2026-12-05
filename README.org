@@ -47,6 +47,11 @@
      controls as the Qt GUI: star configurations, star selection, mass
      and position, FPM cube size and reset, the overall field
      parameters, and the simulation/centre/arrows toggles.
+   + The view is shaded for depth: stars are lit spheres with a soft
+     glow, coloured by mass (red-orange when light, blue-white when
+     heavy); arrows are coloured by speed (blue slow, red fast) and fade
+     into the distance; and the background is a sky gradient with
+     nebulae and faint stars that turns with the camera.
 
    Not yet done: turning the field into an iso-surface mesh (the C++
    =MakeMesh= step was never written either) and drawing it.
