@@ -338,7 +338,7 @@ overallGroup x y w app = do
   let sp = simParms (appSim app)
       fp = fieldParms sp
   g <- labelled x y w "Grav Const" (printf "%.4f" (gravConst fp)) 0.0005 0.1 (gravConst fp)
-  dt <- labelled x (y + 45) w "delta T" (printf "%.3f" (deltaT fp)) 0.005 10 (deltaT fp)
+  dt <- labelledLog x (y + 45) w "delta T" (printf "%.3f" (deltaT fp)) 0.005 10 (deltaT fp)
   it <-
     labelled x (y + 90) w "Iter Limit" (show (iterLimit fp)) 10 2000 (fromIntegral (iterLimit fp))
   er <- labelled x (y + 135) w "Escape Radius" (printf "%.0f" (escapeRadius fp)) 10 1000 (escapeRadius fp)
@@ -352,3 +352,15 @@ labelled x y w caption shown lo hi value = do
   text (caption ++ ": " ++ shown) (x + 10) y 16 textColour
   v <- slider (x + 10) (y + 18) (w - 20) 14 (realToFrac lo) (realToFrac hi) (realToFrac value)
   pure (realToFrac v)
+
+-- | Like 'labelled', but the slider moves along a logarithmic scale, so
+-- every factor of ten gets the same travel: 0.005 to 0.05 is as easy to
+-- set as 1 to 10. The value only changes when the slider actually
+-- moves, so float round-off through the log can't make it drift (and
+-- resend a job to the surface window every frame).
+labelledLog :: Float -> Float -> Float -> String -> String -> Double -> Double -> Double -> IO Double
+labelledLog x y w caption shown lo hi value = do
+  text (caption ++ ": " ++ shown) (x + 10) y 16 textColour
+  let pos = realToFrac (logBase 10 (max lo (min hi value))) :: Float
+  pos' <- slider (x + 10) (y + 18) (w - 20) 14 (realToFrac (logBase 10 lo)) (realToFrac (logBase 10 hi)) pos
+  pure (if pos' == pos then value else 10 ** realToFrac pos')
