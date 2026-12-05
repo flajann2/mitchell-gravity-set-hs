@@ -103,3 +103,8 @@
    was written against the h-raylib 5.5.3 API but could not be compiled
    in the environment where it was ported, so expect the odd fix on the
    first =cabal build=. All h-raylib calls are confined to =app/Gfx.hs=.
+
+** Acknowledgements
+   Thanks to Jason Rampe of Australia, author of
+   [[https://softology.pro/voc.htm][Visions of Chaos]], for his work
+   with the gravity set in that package.
