@@ -1,6 +1,210 @@
-module Main where
+-- | Mitchell Gravity Set, interactive star-field view (h-raylib).
+--
+-- Replaces the Qt 5 @StarConfig@ + @StarFieldGUI@ pair: a 3D view of the
+-- stars and the cube of free point masses on the left, and the config
+-- panel (raygui) on the right. All physics lives in the pure library;
+-- this file only draws the 'Sim' and turns button presses into updates.
+module Main (main) where
 
-import Lib
+import Control.Monad (foldM, when)
+import qualified Data.Vector as V
+import Text.Printf (printf)
+
+import Gfx
+import MGS.Arrangements
+import MGS.Config
+import MGS.Physics
+import MGS.Simulation
+import MGS.Vec
+
+data App = App
+  { appSim :: !Sim
+  , appCam :: !OrbitCam
+  , appSel :: !StarSel
+  , appShowCenter :: !Bool
+  , appShowArrows :: !Bool
+  }
 
 main :: IO ()
-main = someFunc
+main =
+  runWindow 1600 900 "Mitchell Gravity Set, 4th Generation" initial step
+  where
+    initial = App newSim defaultOrbit AllStars True True
+
+step :: App -> IO App
+step app0 = do
+  cam <- updateOrbit (appCam app0)
+  let app1 = app0 {appCam = cam}
+      sim1 = appSim app1
+      sim2
+        | simRunning sim1 = iterate stepSim sim1 !! stepsPerFrame sim1
+        | otherwise = sim1
+      app2 = app1 {appSim = sim2}
+  frame background $ do
+    scene3D cam (drawScene app2)
+    (w, _) <- screenSize
+    panel (w - panelWidth) app2
+
+-- * The 3D view ------------------------------------------------------
+
+background, gridColour, starColour, selectedColour, sunColour :: Color
+background = rgb 12 12 24
+gridColour = rgb 60 60 90
+starColour = rgb 90 140 255
+selectedColour = rgb 255 230 60
+sunColour = rgb 255 187 0
+
+drawScene :: App -> IO ()
+drawScene app = do
+  boxWires (realToFrac (2 * worldRange)) gridColour
+  let sim = appSim app
+  mapM_ (drawStar (appSel app)) (zip [0 ..] (simStars sim))
+  when (appShowCenter app) $ sphere (centerOfMass (simStars sim)) 3 sunColour
+  when (appShowArrows app) $ V.mapM_ drawFpm (simFpms sim)
+
+drawStar :: StarSel -> (Int, Star) -> IO ()
+drawStar sel (i, Star _ p) = sphere p 4 colour
+  where
+    colour = if sel == OneStar i then selectedColour else starColour
+
+-- | Arrows point along the velocity, brighter when faster
+-- (the Qt version used a black-to-white gradient).
+drawFpm :: PosVel -> IO ()
+drawFpm (PosVel p v)
+  | speed < 1e-9 = sphere p 0.6 (shade 0.3)
+  | otherwise = arrow p (p ^+^ (len *^ normalize v)) 0.35 (shade (min 1 (0.3 + speed / 5)))
+  where
+    speed = norm v
+    len = min 12 (4 + speed * 2)
+    shade :: Double -> Color
+    shade t = let c = round (255 * t) in rgb c c c
+
+-- * The config panel ---------------------------------------------------
+
+panelWidth :: Float
+panelWidth = 330
+
+textColour :: Color
+textColour = rgb 220 220 220
+
+-- | Draw the panel and apply whatever the user changed this frame.
+panel :: Float -> App -> IO App
+panel x0 app = do
+  let x = x0 + 10
+      w = panelWidth - 20
+
+  -- Star configurations (the Qt row of Platonic-solid buttons)
+  groupBox x 10 w 120 "Star Configs"
+  a1 <- foldM (arrangementButton x) app (zip [0 ..] [minBound .. maxBound])
+
+  -- Stars: selection, mass and (for a single star) position
+  groupBox x 145 w 200 "Stars"
+  a2 <- starGroup x 160 w a1
+
+  -- Free point masses
+  groupBox x 360 w 90 "Free Point Mass"
+  a3 <- fpmGroup x 375 w a2
+
+  -- Overall field parameters
+  groupBox x 465 w 260 "Overall"
+  a4 <- overallGroup x 480 w a3
+
+  -- Toggles
+  a5 <- toggle x 740 w "Toggle Simulation" a4 $ \a ->
+    a {appSim = (appSim a) {simRunning = not (simRunning (appSim a))}}
+  a6 <- toggle x 775 w "Toggle Center" a5 $ \a -> a {appShowCenter = not (appShowCenter a)}
+  toggle x 810 w "Toggle Arrows" a6 $ \a -> a {appShowArrows = not (appShowArrows a)}
+  where
+    toggle bx by bw label a f = do
+      pressed <- button (bx + 10) by (bw - 20) 28 label
+      pure (if pressed then f a else a)
+
+arrangementButton :: Float -> App -> (Int, Arrangement) -> IO App
+arrangementButton x app (i, arr) = do
+  let col = i `mod` 3
+      row = i `div` 3
+      bw = 95
+  pressed <- button (x + 10 + fromIntegral col * (bw + 5)) (30 + fromIntegral row * 45) bw 38 (arrangementName arr)
+  pure $
+    if pressed
+      then app {appSim = setArrangement arr (appSim app), appSel = AllStars}
+      else app
+
+starGroup :: Float -> Float -> Float -> App -> IO App
+starGroup x y w app = do
+  let stars = simStars (appSim app)
+      n = length stars
+      sel = clampSel n (appSel app)
+      label = case sel of
+        AllStars -> printf "All %d stars" n
+        OneStar i -> printf "Star %d of %d" (i + 1) n
+  prev <- button (x + 10) y 40 26 "<"
+  next <- button (x + w - 50) y 40 26 ">"
+  text label (x + 70) (y + 6) 18 textColour
+  let sel' = cycleSel n sel (fromEnum next - fromEnum prev)
+      current = case sel' of
+        OneStar i | i < n -> stars !! i
+        _ -> case stars of
+          (s : _) -> s
+          [] -> Star defaultStarMass zeroV
+      Star mass (V3 px py pz) = current
+
+  m' <- labelled x (y + 40) w "Mass" (printf "%.0f" mass) 100 50000 mass
+  (px', py', pz') <- case sel' of
+    AllStars -> pure (px, py, pz)
+    OneStar _ -> do
+      a <- labelled x (y + 80) w "X pos" (printf "%.1f" px) (-worldRange) worldRange px
+      b <- labelled x (y + 110) w "Y pos" (printf "%.1f" py) (-worldRange) worldRange py
+      c <- labelled x (y + 140) w "Z pos" (printf "%.1f" pz) (-worldRange) worldRange pz
+      pure (a, b, c)
+  let edited = Star m' (V3 px' py' pz')
+      sim' =
+        if edited /= current
+          then updateStar sel' edited (appSim app)
+          else appSim app
+  pure app {appSel = sel', appSim = sim'}
+
+clampSel :: Int -> StarSel -> StarSel
+clampSel n (OneStar i) | i >= n = AllStars
+clampSel _ s = s
+
+-- | Step through All, 1, 2, ..., n and wrap around.
+cycleSel :: Int -> StarSel -> Int -> StarSel
+cycleSel _ s 0 = s
+cycleSel n s d = fromPos ((toPos s + d) `mod` (n + 1))
+  where
+    toPos AllStars = 0
+    toPos (OneStar i) = i + 1
+    fromPos 0 = AllStars
+    fromPos k = OneStar (k - 1)
+
+fpmGroup :: Float -> Float -> Float -> App -> IO App
+fpmGroup x y w app = do
+  let sim = appSim app
+      cube = simCube sim
+  v <-
+    labelled x y w (printf "FPM cube (%d-%d)" minFpmCube maxFpmCube) (show cube)
+      (fromIntegral minFpmCube) (fromIntegral maxFpmCube) (fromIntegral cube)
+  reset <- button (x + 10) (y + 40) (w - 20) 26 "Reset FPM Arrows"
+  let sim' = setFpmCube (round v) sim
+  pure app {appSim = if reset then resetFpms sim' else sim'}
+
+overallGroup :: Float -> Float -> Float -> App -> IO App
+overallGroup x y w app = do
+  let sp = simParms (appSim app)
+      fp = fieldParms sp
+  g <- labelled x y w "Grav Const" (printf "%.4f" (gravConst fp)) 0.0005 0.1 (gravConst fp)
+  dt <- labelled x (y + 45) w "delta T" (printf "%.3f" (deltaT fp)) 0.005 1 (deltaT fp)
+  it <-
+    labelled x (y + 90) w "Iter Limit" (show (iterLimit fp)) 10 2000 (fromIntegral (iterLimit fp))
+  er <- labelled x (y + 135) w "Escape Radius" (printf "%.0f" (escapeRadius fp)) 10 1000 (escapeRadius fp)
+  spd <- labelled x (y + 180) w "Simulation Speed" (printf "%.0f steps/frame" (simSpeed sp)) 1 20 (simSpeed sp)
+  let sp' = SimParms (FieldParms g dt (round it) er) spd
+  pure app {appSim = setSimParms sp' (appSim app)}
+
+-- | A caption with its current value, and a slider underneath.
+labelled :: Float -> Float -> Float -> String -> String -> Double -> Double -> Double -> IO Double
+labelled x y w caption shown lo hi value = do
+  text (caption ++ ": " ++ shown) (x + 10) y 16 textColour
+  v <- slider (x + 10) (y + 18) (w - 20) 14 (realToFrac lo) (realToFrac hi) (realToFrac value)
+  pure (realToFrac v)

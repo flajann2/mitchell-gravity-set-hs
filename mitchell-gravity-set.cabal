@@ -1,62 +1,65 @@
-cabal-version: 1.12
+cabal-version:      3.0
+name:               mitchell-gravity-set
+version:            0.2.0.0
+synopsis:           The Mitchell Gravity Set, a fractal from Newtonian gravity
+description:
+  Computes and interactively explores the Mitchell Gravity Set: free point
+  masses iterated under the gravity of stars arranged on the Platonic
+  solids. The compute core is pure Haskell; the viewer uses h-raylib.
+homepage:           https://github.com/flajann2/mitchell-gravity-set-hs
+license:            MIT
+license-file:       LICENSE
+author:             Fred Mitchell
+maintainer:         fred.mitchell@gmx.de
+copyright:          2020-2026 Fred Mitchell
+category:           Graphics, Math
+build-type:         Simple
+extra-doc-files:
+  README.org
+  ChangeLog.org
 
--- This file has been generated from package.yaml by hpack version 0.33.0.
---
--- see: https://github.com/sol/hpack
---
--- hash: 3a64a2ef9cb92962fa8d8bd96f586adcb6c088ea0b8447901bf9dc1464b5ae7c
-
-name:           mitchell-gravity-set
-version:        0.1.0.0
-description:    Please see the README on GitHub at <https://github.com/githubuser/mitchell-gravity-set-hs#readme>
-homepage:       https://github.com/githubuser/mitchell-gravity-set#readme
-bug-reports:    https://github.com/githubuser/mitchell-gravity-set/issues
-author:         Fred mitchell
-maintainer:     fred.mitchell@gmx.de
-copyright:      2020 Fred Mitchell
-license:        MIT
-license-file:   LICENSE
-build-type:     Simple
-extra-source-files:
-    README.org
-    ChangeLog.org
-
-source-repository head
-  type: git
-  location: https://github.com/githubuser/mitchell-gravity-set
+common shared
+  default-language: GHC2021
+  ghc-options:      -Wall -O2
 
 library
+  import:          shared
+  hs-source-dirs:  src
   exposed-modules:
-      Lib
-  other-modules:
-      Paths_mitchell_gravity_set
-  hs-source-dirs:
-      src
+    MGS.Arrangements
+    MGS.Config
+    MGS.Field
+    MGS.March
+    MGS.Physics
+    MGS.Simulation
+    MGS.Vec
   build-depends:
-      base >=4.7 && <5
-  default-language: Haskell2010
+    , base      >=4.17 && <5
+    , deepseq   >=1.4  && <1.6
+    , parallel  >=3.2  && <3.4
+    , vector    >=0.13 && <0.14
 
-executable mitchell-gravity-set-exe
-  main-is: Main.hs
-  other-modules:
-      Paths_mitchell_gravity_set
-  hs-source-dirs:
-      app
-  ghc-options: -threaded -rtsopts -with-rtsopts=-N
+executable mgs
+  import:         shared
+  hs-source-dirs: app
+  main-is:        Main.hs
+  other-modules:  Gfx
+  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N"
   build-depends:
-      base >=4.7 && <5
+    , base
+    , h-raylib              >=5.5.3 && <5.6
     , mitchell-gravity-set
-  default-language: Haskell2010
+    , vector
 
-test-suite mitchell-gravity-set-test
-  type: exitcode-stdio-1.0
-  main-is: Spec.hs
-  other-modules:
-      Paths_mitchell_gravity_set
-  hs-source-dirs:
-      test
-  ghc-options: -threaded -rtsopts -with-rtsopts=-N
+test-suite spec
+  import:         shared
+  type:           exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is:        Spec.hs
+  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N"
   build-depends:
-      base >=4.7 && <5
+    , base
+    , hspec                 >=2.10 && <2.12
     , mitchell-gravity-set
-  default-language: Haskell2010
+    , QuickCheck            >=2.14 && <2.16
+    , vector

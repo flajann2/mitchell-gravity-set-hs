@@ -25,6 +25,55 @@
    of searches for tech information -- which they excell at. 
 
    Enough of that.
-** Basics
+** Status (December 2026)
+   The C++ version (flajann2/mitchell-gravity-set) has been ported to
+   Haskell, with h-raylib replacing Qt 5 DataVisualization for the 3D
+   view and raygui replacing the Qt widgets for the config panel.
 
+   + Compute core (pure Haskell, tested): vectors, Newtonian
+     acceleration, Eulerian integration, escape iterations, the field
+     grid and its index/coordinate mapping, star arrangements on the
+     five Platonic solids, and the marching-tetrahedra cube dicer.
+   + =renderField= finishes what the C++ =render_with_callback= started:
+     it computes the whole 3D field of escape iterations, one z-slice
+     per spark, in parallel.
+   + The viewer (=app/=) shows the stars, the centre of mass and the cube
+     of free point masses as arrows along their velocity, with the same
+     controls as the Qt GUI: star configurations, star selection, mass
+     and position, FPM cube size and reset, the overall field
+     parameters, and the simulation/centre/arrows toggles.
 
+   Not yet done: turning the field into an iso-surface mesh (the C++
+   =MakeMesh= step was never written either) and drawing it.
+
+** Layout
+   | Module             | From the C++                                  |
+   |--------------------+-----------------------------------------------|
+   | =MGS.Vec=          | =mgs::Vector=, =rotateToVector=               |
+   | =MGS.Physics=      | =compute_acceleration=, =render_single_cell=  |
+   | =MGS.Field=        | =Field=, =StarField=, =coords2index=          |
+   | =MGS.March=        | =marching_tetrahedra.h=                       |
+   | =MGS.Arrangements= | the =sl_make_*= Platonic-solid slots          |
+   | =MGS.Simulation=   | the pure half of =StarFieldGUI=               |
+   | =MGS.Config=       | the constants in =mgs.h=                      |
+   | =app/Gfx.hs=       | the only module that touches h-raylib         |
+   | =app/Main.hs=      | =StarConfig= and the drawing in =StarFieldGUI= |
+
+** Building
+   Requires GHC 9.4 or later and cabal. h-raylib bundles raylib and
+   raygui, but needs the X11 and OpenGL development libraries. On Arch:
+
+   #+begin_src fish
+   aura -S ghc cabal-install mesa libx11 libxrandr libxi libxcursor libxinerama
+   cabal update
+   cabal build
+   cabal test
+   cabal run mgs
+   #+end_src
+
+   Right-drag orbits the camera; the mouse wheel zooms.
+
+   The library and tests were built and run with GHC 9.4.7. The viewer
+   was written against the h-raylib 5.5.3 API but could not be compiled
+   in the environment where it was ported, so expect the odd fix on the
+   first =cabal build=. All h-raylib calls are confined to =app/Gfx.hs=.
