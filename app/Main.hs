@@ -62,9 +62,11 @@ background, gridColour :: Color
 background = rgb 8 10 22
 gridColour = rgb 70 70 110
 
-selectedTint, sunTint, fogTint :: RGB
+selectedTint, centreTint, fogTint :: RGB
 selectedTint = RGB 1.00 0.85 0.25
-sunTint = RGB 1.00 0.70 0.10
+-- | The centre of mass: emerald green, a hue no star uses (stars are
+-- red-orange to blue-white, negative ones lavender to magenta).
+centreTint = RGB 0.20 1.00 0.45
 -- | What distant things fade towards; close to the sky's horizon colour.
 fogTint = RGB 0.10 0.08 0.18
 
@@ -78,11 +80,11 @@ drawScene app = do
       stars = zip [0 ..] (simStars sim)
       com = centerOfMass (simStars sim)
   mapM_ (drawStar light (appSel app)) stars
-  when (appShowCenter app) $ litSphere light com 3 sunTint
+  when (appShowCenter app) $ litSphere light com 3 centreTint
   when (appShowArrows app) $ V.mapM_ (drawFpm light eye) (simFpms sim)
   glowPass $ do
     mapM_ (starGlow (appSel app)) stars
-    when (appShowCenter app) $ glow com 3 1.2 sunTint
+    when (appShowCenter app) $ glow com 3 1.2 centreTint
 
 -- | Stars are coloured by mass, like stellar temperature: light ones
 -- red-orange, heavy ones blue-white. Negative (repelling) masses go
