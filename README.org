@@ -58,8 +58,15 @@
      of mass is weighted by the size of each mass, so cancelling masses
      can't throw it outside the stars.
 
-   Not yet done: turning the field into an iso-surface mesh (the C++
-   =MakeMesh= step was never written either) and drawing it.
+   + The set itself: a second window shows nested iso-surfaces of the
+     escape-iteration field, built by marching tetrahedra (the C++
+     =MakeMesh= step that was never written). The innermost, solid
+     surface wraps the points that never escape; the see-through
+     shells outside it mark fewer and fewer iterations. It follows the
+     config window live: every change to the stars or field parameters
+     recomputes it, drawing a coarse grid at once and refining up to
+     the chosen detail. The "MGS Window" group sets the number of
+     surfaces and the detail, and reopens the window if it was closed.
 
 ** Layout
    | Module           | From the C++                               |
@@ -85,6 +92,9 @@
    cabal test
    cabal run mgs
    #+end_src
+
+   =cabal run mgs= opens both windows: the config window and the MGS
+   surface window (the same program, started as =mgs --render=).
 
    Right-drag orbits the camera; the mouse wheel zooms. Left-click a
    star to select it in the Stars panel.

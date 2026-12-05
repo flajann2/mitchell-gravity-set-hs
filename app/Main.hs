@@ -4,10 +4,20 @@
 -- stars and the cube of free point masses on the left, and the config
 -- panel (raygui) on the right. All physics lives in the pure library;
 -- this file only draws the 'Sim' and turns button presses into updates.
+--
+-- The set itself is drawn in a second window ('SurfaceView'), run as a
+-- child process of this same executable (@mgs --render@). This window
+-- streams it a 'RenderJob' whenever the stars or field change.
 module Main (main) where
 
-import Control.Monad (foldM, when)
+import Control.Concurrent (forkIO)
+import Control.Exception (IOException, try)
+import Control.Monad (foldM, void, when)
+import Data.Maybe (isJust)
 import qualified Data.Vector as V
+import System.Environment (getArgs, getExecutablePath)
+import System.IO (BufferMode (LineBuffering), Handle, hClose, hFlush, hPutStrLn, hSetBuffering)
+import System.Process (CreateProcess (std_in), StdStream (CreatePipe), createProcess, proc, waitForProcess)
 import Text.Printf (printf)
 
 import Gfx
@@ -16,7 +26,9 @@ import MGS.Arrangements
 import MGS.Config
 import MGS.Physics
 import MGS.Simulation
+import MGS.Surface
 import MGS.Vec
+import SurfaceView (surfaceMain)
 
 data App = App
   { appSim :: !Sim
@@ -24,13 +36,53 @@ data App = App
   , appSel :: !StarSel
   , appShowCenter :: !Bool
   , appShowArrows :: !Bool
+  , appSurfaces :: !Int
+  , appDetail :: !Int
+  , appRenderer :: Maybe Handle
+  -- ^ pipe to the surface window, while it is open
+  , appSent :: Maybe RenderJob
+  -- ^ the last job sent to it
   }
 
 main :: IO ()
-main =
-  runWindow 1600 900 "Mitchell Gravity Set, 5th Generation" initial step
+main = do
+  args <- getArgs
+  case args of
+    ["--render"] -> surfaceMain
+    _ -> runWindow 1600 900 "Mitchell Gravity Set, 5th Generation" initial (const step)
   where
-    initial = App newSim defaultOrbit AllStars True True
+    initial _ = do
+      r <- spawnRenderer
+      pure (App newSim defaultOrbit AllStars True True 4 64 r Nothing)
+
+-- | Start the surface window as a child process, with a pipe to it.
+spawnRenderer :: IO (Maybe Handle)
+spawnRenderer = do
+  exe <- getExecutablePath
+  r <- try (createProcess (proc exe ["--render"]) {std_in = CreatePipe})
+  case r of
+    Right (Just h, _, _, ph) -> do
+      hSetBuffering h LineBuffering
+      void (forkIO (void (waitForProcess ph))) -- reap it when it exits
+      pure (Just h)
+    Right _ -> pure Nothing
+    Left (_ :: IOException) -> pure Nothing
+
+-- | Send the current job to the surface window if it changed. If the
+-- window has been closed the write fails, and we forget the pipe.
+sendJob :: App -> IO App
+sendJob app = case appRenderer app of
+  Just h | appSent app /= Just job -> do
+    ok <- try (hPutStrLn h (encodeJob job) >> hFlush h)
+    case ok of
+      Right () -> pure app {appSent = Just job}
+      Left (_ :: IOException) -> do
+        void (try (hClose h) :: IO (Either IOException ()))
+        pure app {appRenderer = Nothing, appSent = Nothing}
+  _ -> pure app
+  where
+    sim = appSim app
+    job = RenderJob (simStars sim) (fieldParms (simParms sim)) (appSurfaces app) (appDetail app)
 
 step :: App -> IO App
 step app0 = do
@@ -50,11 +102,12 @@ step app0 = do
         | simRunning sim1 = iterate stepSim sim1 !! stepsPerFrame sim1
         | otherwise = sim1
       app2 = app1 {appSim = sim2}
-  frame background $ do
+  app3 <- frame background $ do
     sky cam
     scene3D cam (drawScene app2)
     (w, _) <- screenSize
     panel (w - panelWidth) app2
+  sendJob app3
 
 -- * The 3D view ------------------------------------------------------
 
@@ -92,11 +145,7 @@ drawScene app = do
 starRGB :: StarSel -> Int -> Star -> RGB
 starRGB sel i (Star m _)
   | sel == OneStar i = selectedTint
-  | m > 0 = starTint t
-  | m < 0 = negStarTint t
-  | otherwise = RGB 0.5 0.5 0.55
-  where
-    t = realToFrac (logBase 500 (max 1 (abs m / 100)))
+  | otherwise = massColour m
 
 drawStar :: V3 -> StarSel -> (Int, Star) -> IO ()
 drawStar light sel (i, s@(Star _ p)) = litSphere light p 4 (starRGB sel i s)
@@ -166,15 +215,41 @@ panel x0 app = do
   groupBox x 465 w 260 "Overall"
   a4 <- overallGroup x 480 w a3
 
-  -- Toggles
-  a5 <- toggle x 740 w "Toggle Simulation" a4 $ \a ->
+  -- Toggles, in one row
+  let bw = (w - 30) / 3
+  a5 <- toggle (x + 10) 738 bw "Simulation" a4 $ \a ->
     a {appSim = (appSim a) {simRunning = not (simRunning (appSim a))}}
-  a6 <- toggle x 775 w "Toggle Center" a5 $ \a -> a {appShowCenter = not (appShowCenter a)}
-  toggle x 810 w "Toggle Arrows" a6 $ \a -> a {appShowArrows = not (appShowArrows a)}
+  a6 <- toggle (x + 15 + bw) 738 bw "Center" a5 $ \a -> a {appShowCenter = not (appShowCenter a)}
+  a7 <- toggle (x + 20 + 2 * bw) 738 bw "Arrows" a6 $ \a -> a {appShowArrows = not (appShowArrows a)}
+
+  -- The MGS surface window
+  groupBox x 776 w 118 "MGS Window"
+  mgsGroup x 790 w a7
   where
-    toggle bx by bw label a f = do
-      pressed <- button (bx + 10) by (bw - 20) 28 label
+    toggle bx by width label a f = do
+      pressed <- button bx by width 28 label
       pure (if pressed then f a else a)
+
+-- | How many nested surfaces, how fine a grid, and (re)opening the
+-- surface window if it was closed.
+mgsGroup :: Float -> Float -> Float -> App -> IO App
+mgsGroup x y w app = do
+  s <-
+    labelled x y w "Surfaces" (show (appSurfaces app))
+      1 (fromIntegral maxSurfaces) (fromIntegral (appSurfaces app))
+  d <-
+    labelled x (y + 38) w "Detail (grid cells per side)" (show (appDetail app))
+      (fromIntegral minDetail) (fromIntegral maxDetail) (fromIntegral (appDetail app))
+  let open = isJust (appRenderer app)
+  pressed <- button (x + 10) (y + 76) (w - 20) 24 (if open then "MGS window is open" else "Open MGS Window")
+  r <- if pressed && not open then spawnRenderer else pure (appRenderer app)
+  pure
+    app
+      { appSurfaces = round s
+      , appDetail = round d
+      , appRenderer = r
+      , appSent = if pressed && not open then Nothing else appSent app
+      }
 
 arrangementButton :: Float -> App -> (Int, Arrangement) -> IO App
 arrangementButton x app (i, arr) = do

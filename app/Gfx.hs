@@ -9,6 +9,7 @@
 -- blend modes and the rlgl depth-mask calls, all present in h-raylib 5.5.
 module Gfx
   ( Color
+  , Window
   , rgb
   , runWindow
   , frame
@@ -27,6 +28,14 @@ module Gfx
   , lightDir
   , toColor
   , toColorA
+  , Surface
+  , SurfaceMaterial
+  , loadSurfaceMaterial
+  , uploadSurface
+  , unloadSurface
+  , drawSurface
+  , opaqueSurfaces
+  , translucentSurfaces
   , arrow
   , boxWires
   , text
@@ -51,7 +60,17 @@ import Raylib.Core
   , setConfigFlags
   , windowShouldClose
   )
-import Raylib.Core.Models (drawCubeWires, drawCylinderEx, drawSphere, drawSphereEx)
+import Raylib.Core.Models
+  ( drawCubeWires
+  , drawCylinderEx
+  , drawMesh
+  , drawSphere
+  , drawSphereEx
+  , loadMaterialDefault
+  , unloadMesh
+  , uploadMesh
+  )
+import Raylib.Internal (WindowResources)
 import Raylib.Core.Shapes
   ( drawCircleGradient
   , drawCircleV
@@ -64,7 +83,14 @@ import Raylib.Core.Text (drawText)
 import Raylib.Types
 import Raylib.Util (drawing, mode3D, withWindow)
 import Raylib.Util.GUI (guiButton, guiGroupBox, guiSliderBar)
-import Raylib.Util.RLGL (rlDisableDepthMask, rlDrawRenderBatchActive, rlEnableDepthMask)
+import Raylib.Util.Math (matrixIdentity)
+import Raylib.Util.RLGL
+  ( rlDisableBackfaceCulling
+  , rlDisableDepthMask
+  , rlDrawRenderBatchActive
+  , rlEnableBackfaceCulling
+  , rlEnableDepthMask
+  )
 
 import MGS.Vec (V3 (..), cross, dot, normalize, (*^), (^+^), (^-^))
 import Palette (RGB (..), clamp01)
@@ -73,16 +99,22 @@ import qualified Palette as P
 rgb :: Int -> Int -> Int -> Color
 rgb r g b = Color (fromIntegral r) (fromIntegral g) (fromIntegral b) 255
 
--- | Open a window and run the frame loop until it is closed.
--- The step function draws one frame and returns the next state.
-runWindow :: Int -> Int -> String -> s -> (s -> IO s) -> IO ()
-runWindow w h title s0 step = do
+-- | The open window's resources, needed to load and unload GPU data.
+type Window = WindowResources
+
+-- | Open a window and run the frame loop until it is closed. The first
+-- action builds the starting state once the window (and its GL
+-- context) exists; the step function draws one frame and returns the
+-- next state.
+runWindow :: Int -> Int -> String -> (Window -> IO s) -> (Window -> s -> IO s) -> IO ()
+runWindow w h title initial step = do
   setConfigFlags [Msaa4xHint, WindowResizable]
-  withWindow w h title 60 $ \_window ->
+  withWindow w h title 60 $ \window -> do
+    s0 <- initial window
     let loop s = do
           done <- windowShouldClose
-          if done then pure () else step s >>= loop
-     in loop s0
+          if done then pure () else step window s >>= loop
+    loop s0
 
 frame :: Color -> IO a -> IO a
 frame bg body = drawing (clearBackground bg >> body)
@@ -230,6 +262,80 @@ glow p r strength col =
   mapM_ shell [(1.5, 0.30), (2.2, 0.16), (3.2, 0.08), (4.6, 0.04)]
   where
     shell (k, a) = drawSphereEx (v3 p) (r * k) 12 12 (toColorA (a * strength) col)
+
+-- * Surfaces ----------------------------------------------------------
+
+-- | Triangles living on the GPU, drawn with per-vertex colours.
+--
+-- h-raylib's 'Mesh' holds its vertex data as Haskell lists and copies
+-- all of it into C on every 'drawMesh'. So once a surface is uploaded
+-- we keep only its counts and buffer handles and drop the lists: with
+-- a vertex array object, raylib never looks at them again.
+newtype Surface = Surface Mesh
+
+type SurfaceMaterial = Material
+
+-- | The plain material: white texture, so vertex colours show as is.
+loadSurfaceMaterial :: IO SurfaceMaterial
+loadSurfaceMaterial = loadMaterialDefault
+
+-- | Upload triangles given as consecutive corner triples of
+-- (position, colour, opacity). Nothing for an empty list.
+uploadSurface :: [(V3, RGB, Float)] -> IO (Maybe Surface)
+uploadSurface [] = pure Nothing
+uploadSurface corners = do
+  let n = length corners
+      mesh =
+        Mesh
+          { mesh'vertexCount = n
+          , mesh'triangleCount = n `div` 3
+          , mesh'vertices = [v3 p | (p, _, _) <- corners]
+          , mesh'texcoords = replicate n (Vector2 0 0)
+          , mesh'texcoords2 = Nothing
+          , mesh'normals = replicate n (Vector3 0 1 0)
+          , mesh'tangents = Nothing
+          , mesh'colors = Just [toColorA a c | (_, c, a) <- corners]
+          , mesh'indices = Nothing
+          , mesh'animVertices = Nothing
+          , mesh'animNormals = Nothing
+          , mesh'boneIds = Nothing
+          , mesh'boneWeights = Nothing
+          , mesh'boneMatrices = Nothing
+          , mesh'boneCount = 0
+          , mesh'vaoId = 0
+          , mesh'vboId = Nothing
+          }
+  up <- uploadMesh mesh False
+  pure . Just . Surface $
+    up {mesh'vertices = [], mesh'texcoords = [], mesh'normals = [], mesh'colors = Nothing}
+
+unloadSurface :: Window -> Surface -> IO ()
+unloadSurface window (Surface m) = unloadMesh m window
+
+drawSurface :: SurfaceMaterial -> Surface -> IO ()
+drawSurface mat (Surface m) = drawMesh m mat matrixIdentity
+
+-- | Solid surfaces, seen from both sides (we can look inside a shell
+-- through a translucent one).
+opaqueSurfaces :: IO () -> IO ()
+opaqueSurfaces body = do
+  rlDrawRenderBatchActive
+  rlDisableBackfaceCulling
+  body
+  rlDrawRenderBatchActive
+  rlEnableBackfaceCulling
+
+-- | See-through surfaces: both sides, alpha-blended, and not writing
+-- depth so shells behind still show. Draw inner shells first.
+translucentSurfaces :: IO () -> IO ()
+translucentSurfaces body = do
+  rlDrawRenderBatchActive
+  rlDisableBackfaceCulling
+  rlDisableDepthMask
+  body
+  rlDrawRenderBatchActive
+  rlEnableDepthMask
+  rlEnableBackfaceCulling
 
 -- * Sky ---------------------------------------------------------------
 

@@ -32,6 +32,7 @@ library
     MGS.March
     MGS.Physics
     MGS.Simulation
+    MGS.Surface
     MGS.Vec
   build-depends:
     , base      >=4.17 && <5
@@ -46,11 +47,14 @@ executable mgs
   other-modules:
     Gfx
     Palette
+    SurfaceView
   ghc-options:    -threaded -rtsopts "-with-rtsopts=-N"
   build-depends:
     , base
+    , deepseq
     , h-raylib              >=5.5.3 && <5.6
     , mitchell-gravity-set
+    , process               >=1.6 && <1.7
     , vector
 
 test-suite spec

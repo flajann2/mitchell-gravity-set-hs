@@ -11,11 +11,17 @@ module Palette
   , heat
   , starTint
   , negStarTint
+  , massColour
   , clamp01
   ) where
 
+import Control.DeepSeq (NFData (..))
+
 data RGB = RGB !Float !Float !Float
   deriving (Eq, Show)
+
+instance NFData RGB where
+  rnf (RGB {}) = ()
 
 white, black :: RGB
 white = RGB 1 1 1
@@ -78,3 +84,13 @@ negStarTint =
     , RGB 0.60 0.30 1.00
     , RGB 0.95 0.20 0.85
     ]
+
+-- | A star's colour from its mass: warm to blue-white for positive
+-- mass, lavender to magenta for negative (repelling), grey for none.
+massColour :: Double -> RGB
+massColour m
+  | m > 0 = starTint t
+  | m < 0 = negStarTint t
+  | otherwise = RGB 0.5 0.5 0.55
+  where
+    t = realToFrac (logBase 500 (max 1 (abs m / 100)))

@@ -26,7 +26,7 @@ data Star = Star
   { starMass :: !Double
   , starPos :: !V3
   }
-  deriving (Eq, Show)
+  deriving (Eq, Show, Read)
 
 -- | A free point mass: position and velocity together.
 data PosVel = PosVel
@@ -45,7 +45,7 @@ data FieldParms = FieldParms
   , iterLimit :: !Int
   , escapeRadius :: !Double
   }
-  deriving (Eq, Show)
+  deriving (Eq, Show, Read)
 
 -- | 'FieldParms' plus the interactive simulation speed
 -- (the C++ @FieldParmsSimulation@ / @Overall@).

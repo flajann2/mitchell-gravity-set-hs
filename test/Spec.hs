@@ -13,6 +13,7 @@ import MGS.Field
 import MGS.March
 import MGS.Physics
 import MGS.Simulation
+import MGS.Surface
 import MGS.Vec
 
 approx :: Double -> Double -> Bool
@@ -53,6 +54,46 @@ main = hspec $ do
           (k, th) = axisAngleTo a (negateV a)
       th `shouldSatisfy` approx pi
       norm (rotateAxisAngle k th a ^-^ negateV a) `shouldSatisfy` (< 1e-9)
+
+  describe "isoSurface" $ do
+    -- a test field: 1000 at the centre, falling by 100 per unit distance,
+    -- so the level 500 is a sphere of radius 5
+    let n = 21
+        box = cubeBounds 10
+        ball =
+          Field box n . VU.fromList $
+            [ 1000 - round (100 * norm (index2coord box n (i, j, k)))
+            | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]
+            ]
+        corners (Tri a na b nb c nc) = [(a, na), (b, nb), (c, nc)]
+        surf = concatMap corners (isoSurface ball 500)
+    it "puts every vertex on the sphere" $ do
+      surf `shouldSatisfy` (not . null)
+      all (\(p, _) -> abs (norm p - 5) < 0.15) surf `shouldBe` True
+    it "points every normal outwards, away from higher values" $
+      all (\(p, nv) -> dot nv (normalize p) > 0.9) surf `shouldBe` True
+    it "gives unit normals" $
+      all (\(_, nv) -> approx (norm nv) 1) surf `shouldBe` True
+    it "is empty when the level is above every value" $
+      isoSurface ball 5000 `shouldBe` []
+
+  describe "MGS.Surface" $ do
+    let fp = fieldParms defaultSimParms
+    it "puts the innermost level just under the iteration limit" $
+      last (isoLevels fp 4) `shouldSatisfy` approx (fromIntegral (iterLimit fp) - 0.5)
+    it "gives as many levels as surfaces, rising inwards" $ do
+      let ls = isoLevels fp 5
+      length ls `shouldBe` 5
+      and (zipWith (<) ls (drop 1 ls)) `shouldBe` True
+    it "refines coarse to fine, ending at the requested detail" $ do
+      refinements 64 `shouldBe` [16, 24, 32, 48, 64]
+      refinements 20 `shouldBe` [16, 20]
+      refinements 1000 `shouldBe` [16, 24, 32, 48, 64, 96, maxDetail]
+    it "round-trips a job through its wire format" $ do
+      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48
+      decodeJob (encodeJob job) `shouldBe` Just job
+    it "rejects garbage on the wire" $
+      decodeJob "not a job" `shouldBe` Nothing
 
   describe "raySphere" $ do
     it "hits the near side of a sphere ahead" $

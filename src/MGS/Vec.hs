@@ -24,7 +24,7 @@ module MGS.Vec
 import Control.DeepSeq (NFData (..))
 
 data V3 = V3 {-# UNPACK #-} !Double {-# UNPACK #-} !Double {-# UNPACK #-} !Double
-  deriving (Eq, Show)
+  deriving (Eq, Show, Read)
 
 instance NFData V3 where
   rnf (V3 _ _ _) = ()
