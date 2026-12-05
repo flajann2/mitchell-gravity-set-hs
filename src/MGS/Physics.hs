@@ -56,15 +56,19 @@ data SimParms = SimParms
   }
   deriving (Eq, Show)
 
--- | The defaults from the C++ @FieldParmsSimulation@ constructor.
+-- | Defaults. Gravity and escape radius are from the C++
+-- @FieldParmsSimulation@ constructor; the time step and iteration
+-- limit are raised from its 0.1 and 100, at which almost nothing
+-- released at rest ever escapes and the set is invisible. At 1.0 and
+-- 300 about half the cube escapes, in large lobes with fine banding.
 defaultSimParms :: SimParms
 defaultSimParms =
   SimParms
     { fieldParms =
         FieldParms
           { gravConst = 0.01
-          , deltaT = 0.1
-          , iterLimit = 100
+          , deltaT = 1.0
+          , iterLimit = 300
           , escapeRadius = 200
           }
     , simSpeed = 1.0
