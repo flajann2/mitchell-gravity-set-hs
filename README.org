@@ -2,15 +2,34 @@
 ** Introduction
    The Mitchell Gravity Set, 5th Generation.
    This has a long history:
-   | Generation | When (approx) | Description                                |
-   |------------+---------------+--------------------------------------------|
-   | First      |          1989 | 2D, Amiga, C                               |
-   | Second     |          1992 | 2D, MFC on Windows NT, C++                 |
-   | Third      |          2001 | 2D, Qt Trolltech on Fedora Linux, C++      |
-   | Forth      |          2015 | 3D, Qt with Data Visualization, Linux, C++ |
-   | Fifth      |          2026 | 3D, Raylib, Haskell                        |
-   |            |               |                                            |
+   | Generation | When (approx) | Description                                | Remarks                                                               |
+   |------------+---------------+--------------------------------------------+-----------------------------------------------------------------------|
+   | First      |          1989 | 2D, Amiga, C                               | It produced "Fractal Gravity Critters".                               |
+   | Second     |          1992 | 2D, MFC on Windows NT, C++                 | MFC revved its framework and broke all the hard work I did on the UI. |
+   | Third      |          2001 | 2D, Qt Trolltech on Fedora Linux, C++      | Trolltech also revved its framework and broke the UI                  |
+   | Fourth     |          2015 | 3D, Qt with Data Visualization, Linux, C++ | Qt yanked its Data Visualization out of Open Source.                  |
+   | Fifth      |          2026 | 3D, Raylib, Haskell                        | Like Babylon 5, this one should stick. Fingers crossed!               |
+   + First -- Created it for the first time, inspired by a fellow colleague 
+     Chris Green, graphics engineer.
+   + Second -- Commodore had closed its doors and so I jumped on to Windows NT,
+     which came out around the same time. MFC's later releases broke the GUI work
+     I had already done.
+   + Third -- in 2000, I jumped onto Linux, Fedora at the time, and had fun
+     compiling the kernels from kernel.org. Gave me a nostalgic feel from when
+     I wrote an OS myself for the Nova 4X machine from Data General. Anyway,
+     I got it working, then the next rev of Trolltech's Qt broke my GUI.
 
+     Starting to notice a pattern here?
+   + Fourth -- In Germany at the time, and decided to do it again, especially since
+     Qt had a Data Visualization library which I relied upon. And that helped me
+     land a job at Luxoft / Daimler.
+
+     Alas, Qt yanked Data Visualization from Open Source the next year, leaving
+     my projected pinned to that version of Qt. The pattern continues.
+   + Fifth -- Ported the work I did on the fourth from C++ to Haskell, and
+     am relying on the RayLib framework. Still in progress as of this writing.
+   The parallels between this and Babylon 5 is too striking. Babylons 1-3 met with
+   mishaps, and Babylon 4 vanished. Just like that Data Visualization library!
 ** Status (December 2026)
    The C++ version (flajann2/mitchell-gravity-set) has been ported to
    Haskell, with h-raylib replacing Qt 5 DataVisualization for the 3D
