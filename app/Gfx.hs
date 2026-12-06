@@ -49,6 +49,7 @@ module Gfx
   , text
   , button
   , cubeKeyPressed
+  , starsKeyPressed
   , slider
   , groupBox
   , screenSize
@@ -615,6 +616,10 @@ text s x y size = drawText s (round x) (round y) size
 -- | The C key, which toggles the reference cube in the MGS window.
 cubeKeyPressed :: IO Bool
 cubeKeyPressed = isKeyPressed KeyC
+
+-- | The S key, which toggles the stars in the MGS window.
+starsKeyPressed :: IO Bool
+starsKeyPressed = isKeyPressed KeyS
 
 button :: Float -> Float -> Float -> Float -> String -> IO Bool
 button x y w h label = guiButton (Rectangle x y w h) (Just label)

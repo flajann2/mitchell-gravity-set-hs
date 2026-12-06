@@ -145,6 +145,8 @@ data View = View
   -- ^ a field being computed on the graphics card
   , vShowCube :: !Bool
   -- ^ draw the +-100 reference cube?
+  , vShowStars :: !Bool
+  -- ^ draw the stars?
   , vDragging :: !Bool
   -- ^ is the camera being dragged this frame?
   }
@@ -161,7 +163,7 @@ surfaceMain = do
       gpu <- loadGpuField
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True False)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True True False)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -470,13 +472,20 @@ stepView st window v0 = do
   let v3' = v2 {vCam = cam, vDragging = dragNow}
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
-  key <- cubeKeyPressed
-  clicked <- frame background $ do
+  cubeKey <- cubeKeyPressed
+  starsKey <- starsKeyPressed
+  (cubeClick, starsClick) <- frame background $ do
     scene3D cam (drawView v3')
     hud v3'
     (w, _) <- screenSize
-    button (w - 130) 10 120 26 (if vShowCube v3' then "Hide cube (C)" else "Show cube (C)")
-  pure v3' {vShowCube = vShowCube v3' /= (key || clicked)}
+    c <- button (w - 130) 10 120 26 (if vShowCube v3' then "Hide cube (C)" else "Show cube (C)")
+    s <- button (w - 130) 42 120 26 (if vShowStars v3' then "Hide stars (S)" else "Show stars (S)")
+    pure (c, s)
+  pure
+    v3'
+      { vShowCube = vShowCube v3' /= (cubeKey || cubeClick)
+      , vShowStars = vShowStars v3' /= (starsKey || starsClick)
+      }
 
 -- | Advance graphics-card field work: start on the worker's request if
 -- idle (dropping requests from a superseded job), or compute more
@@ -619,7 +628,7 @@ drawView v = do
   -- the button or C); the set extends past it, out to the escape radius
   when (vShowCube v) $ boxWires (realToFrac (2 * worldRange)) gridColour
   let light = lightDir (vCam v)
-      stars = maybe [] jobStars (vJob v)
+      stars = if vShowStars v then maybe [] jobStars (vJob v) else []
       mat = vMat v
   -- with the volume coloured by basin, each star wears its basin's colour
   let byBasin = isJust (vVolume v) && fmap jobColouring (vJob v) == Just ByStar
