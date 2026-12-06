@@ -7,6 +7,8 @@
 -- recomputes, coarse first, and throws away work for stale jobs.
 module MGS.Surface
   ( RenderJob (..)
+  , RenderMode (..)
+  , maxSmoothing
   , minDetail
   , maxDetail
   , maxSurfaces
@@ -27,8 +29,19 @@ data RenderJob = RenderJob
   -- ^ how many nested surfaces to draw
   , jobDetail :: Int
   -- ^ final grid resolution, cells per side
+  , jobSmoothing :: Double
+  -- ^ Gaussian blur of the field, in cells of the final grid
+  , jobMode :: RenderMode
   }
   deriving (Eq, Show, Read)
+
+-- | How the set is drawn: nested iso-surfaces, or a glowing see-through
+-- cloud built up from slices of the field (volume rendering).
+data RenderMode = Surfaces | Volume
+  deriving (Eq, Show, Read, Enum, Bounded)
+
+maxSmoothing :: Double
+maxSmoothing = 3
 
 minDetail, maxDetail, maxSurfaces :: Int
 minDetail = 16

@@ -60,6 +60,26 @@ main = hspec $ do
       th `shouldSatisfy` approx pi
       norm (rotateAxisAngle k th a ^-^ negateV a) `shouldSatisfy` (< 1e-9)
 
+  describe "smoothField" $ do
+    let n = 9
+        box = cubeBounds 10
+        mk g = Field box n (VU.fromList [g i j k | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]])
+    it "leaves a constant field constant" $ do
+      let f = smoothField 1.5 (mk (\_ _ _ -> 42))
+      VU.all (\x -> abs (x - 42) < 1e-3) (fieldIters f) `shouldBe` True
+    it "is the identity for a tiny sigma" $
+      fieldIters (smoothField 0 (mk (\i j k -> fromIntegral (i + 2 * j + 3 * k))))
+        `shouldBe` fieldIters (mk (\i j k -> fromIntegral (i + 2 * j + 3 * k)))
+    it "spreads a spike symmetrically and keeps its total away from the edges" $ do
+      let spike = mk (\i j k -> if (i, j, k) == (4, 4, 4) then 1000 else 0)
+          s = smoothField 1 spike
+          at = fieldAt s
+      VU.sum (fieldIters s) `shouldSatisfy` (\t -> abs (t - 1000) < 1)
+      at (3, 4, 4) `shouldBe` at (5, 4, 4)
+      at (4, 3, 4) `shouldBe` at (4, 5, 4)
+      at (4, 4, 3) `shouldBe` at (4, 4, 5)
+      fmap (< 1000) (at (4, 4, 4)) `shouldBe` Just True
+
   describe "isoSurface" $ do
     -- a test field: 1000 at the centre, falling by 100 per unit distance,
     -- so the level 500 is a sphere of radius 5
@@ -98,7 +118,7 @@ main = hspec $ do
       refinements 20 `shouldBe` [16, 20]
       refinements 1000 `shouldBe` [16, 24, 32, 48, 64, 96, 128, 192, maxDetail]
     it "round-trips a job through its wire format" $ do
-      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48
+      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48 1.25 Volume
       decodeJob (encodeJob job) `shouldBe` Just job
     it "rejects garbage on the wire" $
       decodeJob "not a job" `shouldBe` Nothing

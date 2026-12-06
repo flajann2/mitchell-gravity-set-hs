@@ -54,6 +54,7 @@ executable mgs
     , deepseq
     , h-raylib              >=5.5.3 && <5.6
     , mitchell-gravity-set
+    , parallel
     , process               >=1.6 && <1.7
     , unix
     , vector

@@ -35,6 +35,11 @@ module Gfx
   , unloadSurface
   , drawSurface
   , opaqueSurfaces
+  , Slices (..)
+  , uploadSlices
+  , unloadSlices
+  , unloadVolume
+  , drawVolume
   , translucentSurfaces
   , arrow
   , boxWires
@@ -45,10 +50,11 @@ module Gfx
   , screenSize
   ) where
 
+import Control.Monad (forM, forM_)
 import qualified Data.Vector.Storable as VS
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (fromBool)
-import Foreign.Ptr (castPtr, nullPtr)
+import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (sizeOf)
 import Raylib.Core
   ( beginBlendMode
@@ -88,8 +94,17 @@ import Raylib.Util (drawing, mode3D, withWindow)
 import Raylib.Util.GUI (guiButton, guiGroupBox, guiSliderBar)
 import Raylib.Util.Math (matrixIdentity)
 import Raylib.Util.RLGL
-  ( c'rlLoadVertexBuffer
+  ( c'rlLoadTexture
+  , c'rlLoadVertexBuffer
   , c'rlUpdateVertexBuffer
+  , rlBegin
+  , rlColor4ub
+  , rlEnd
+  , rlSetTexture
+  , rlTexCoord2f
+  , rlTextureParameters
+  , rlUnloadTexture
+  , rlVertex3f
   , rlDisableBackfaceCulling
   , rlDisableDepthMask
   , rlDisableVertexArray
@@ -387,6 +402,98 @@ translucentSurfaces body = do
   rlDrawRenderBatchActive
   rlEnableDepthMask
   rlEnableBackfaceCulling
+
+-- * Volume rendering --------------------------------------------------
+
+-- | A volume drawn as stacks of textured slices: one stack across each
+-- axis, so we can always look through the stack most nearly facing the
+-- camera. Slices glow additively, so their order doesn't matter.
+data Slices = Slices
+  { slLo :: V3
+  , slHi :: V3
+  -- ^ the grid's corner points
+  , slN :: Int
+  -- ^ grid points per side
+  , slX :: [Integer]
+  , slY :: [Integer]
+  , slZ :: [Integer]
+  -- ^ texture ids of the slices across x, y and z
+  }
+
+-- | Upload a stack of n slices, each n x n RGBA pixels (one 'Word32'
+-- each), consecutive in the vector, as linearly filtered textures. Must
+-- run on the GL thread.
+uploadSlices :: Int -> VS.Vector Word32 -> IO [Integer]
+uploadSlices n pixels = VS.unsafeWith pixels $ \p ->
+  forM [0 .. n - 1] $ \s -> do
+    tid <-
+      toInteger
+        <$> c'rlLoadTexture
+          (castPtr p `plusPtr` (s * n * n * sizeOf (0 :: Word32)))
+          (fromIntegral n)
+          (fromIntegral n)
+          (fromIntegral (fromEnum RLPixelFormatUncompressedR8G8B8A8))
+          1
+    -- smooth between texels, and no wrapping across the edges
+    rlTextureParameters tid RLTextureParamMagFilter glLinear
+    rlTextureParameters tid RLTextureParamMinFilter glLinear
+    rlTextureParameters tid RLTextureParamWrapS glClampToEdge
+    rlTextureParameters tid RLTextureParamWrapT glClampToEdge
+    pure tid
+  where
+    glLinear = 0x2601
+    glClampToEdge = 0x812F
+
+unloadSlices :: [Integer] -> IO ()
+unloadSlices = mapM_ rlUnloadTexture
+
+unloadVolume :: Slices -> IO ()
+unloadVolume s = mapM_ unloadSlices [slX s, slY s, slZ s]
+
+-- | Draw a volume from where the camera is: the stack across the axis
+-- that points most nearly at the camera, each slice a quad covering
+-- the grid (half a cell beyond the outer points, so texel centres sit
+-- on grid points), added onto the scene without writing depth.
+drawVolume :: V3 -> Slices -> IO ()
+drawVolume eye s = do
+  let V3 x0 y0 z0 = slLo s
+      V3 x1 y1 z1 = slHi s
+      n = slN s
+      V3 dx dy dz = eye ^-^ 0.5 *^ (slLo s ^+^ slHi s)
+      half lo hi = (hi - lo) / (2 * fromIntegral (n - 1))
+      (hx, hy, hz) = (half x0 x1, half y0 y1, half z0 z1)
+      (ax0, ax1, ay0, ay1, az0, az1) = (x0 - hx, x1 + hx, y0 - hy, y1 + hy, z0 - hz, z1 + hz)
+      at lo hi k = lo + (hi - lo) * fromIntegral k / fromIntegral (n - 1)
+      f = realToFrac :: Double -> Float
+      vtx u v x y z = rlTexCoord2f u v >> rlVertex3f (f x) (f y) (f z)
+      quad tid corners = do
+        rlSetTexture tid
+        rlBegin RLQuads
+        rlColor4ub 255 255 255 255
+        sequence_ corners
+        rlEnd
+      axis
+        | abs dx >= abs dy && abs dx >= abs dz = 0 :: Int
+        | abs dy >= abs dz = 1
+        | otherwise = 2
+  glowPass $ do
+    rlDisableBackfaceCulling
+    case axis of
+      -- slice i: columns y, rows z
+      0 -> forM_ (zip [0 :: Int ..] (slX s)) $ \(i, tid) ->
+        let x = at x0 x1 i
+         in quad tid [vtx 0 0 x ay0 az0, vtx 1 0 x ay1 az0, vtx 1 1 x ay1 az1, vtx 0 1 x ay0 az1]
+      -- slice j: columns x, rows z
+      1 -> forM_ (zip [0 :: Int ..] (slY s)) $ \(j, tid) ->
+        let y = at y0 y1 j
+         in quad tid [vtx 0 0 ax0 y az0, vtx 1 0 ax1 y az0, vtx 1 1 ax1 y az1, vtx 0 1 ax0 y az1]
+      -- slice k: columns x, rows y
+      _ -> forM_ (zip [0 :: Int ..] (slZ s)) $ \(k, tid) ->
+        let z = at z0 z1 k
+         in quad tid [vtx 0 0 ax0 ay0 z, vtx 1 0 ax1 ay0 z, vtx 1 1 ax1 ay1 z, vtx 0 1 ax0 ay1 z]
+    rlSetTexture 0
+    rlDrawRenderBatchActive
+    rlEnableBackfaceCulling
 
 -- * Sky ---------------------------------------------------------------
 

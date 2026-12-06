@@ -44,6 +44,8 @@ data App = App
   , appShowArrows :: !Bool
   , appSurfaces :: !Int
   , appDetail :: !Int
+  , appSmoothing :: !Double
+  , appMode :: !RenderMode
   , appRenderer :: Maybe Handle
   -- ^ pipe to the surface window, while it is open
   , appSent :: Maybe RenderJob
@@ -55,11 +57,11 @@ main = do
   args <- getArgs
   case args of
     ["--render"] -> surfaceMain
-    _ -> runWindow 1600 900 "Mitchell Gravity Set, 5th Generation" initial (const step)
+    _ -> runWindow 1600 960 "Mitchell Gravity Set, 5th Generation" initial (const step)
   where
     initial _ = do
       r <- spawnRenderer
-      pure (App newSim defaultOrbit AllStars True True 4 64 r Nothing)
+      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume r Nothing)
 
 -- | Start the surface window as a child process, with a pipe to it.
 spawnRenderer :: IO (Maybe Handle)
@@ -94,7 +96,14 @@ sendJob app = case appRenderer app of
   _ -> pure app
   where
     sim = appSim app
-    job = RenderJob (simStars sim) (fieldParms (simParms sim)) (appSurfaces app) (appDetail app)
+    job =
+      RenderJob
+        (simStars sim)
+        (fieldParms (simParms sim))
+        (appSurfaces app)
+        (appDetail app)
+        (appSmoothing app)
+        (appMode app)
 
 step :: App -> IO App
 step app0 = do
@@ -235,7 +244,7 @@ panel x0 app = do
   a7 <- toggle (x + 20 + 2 * bw) 738 bw "Arrows" a6 $ \a -> a {appShowArrows = not (appShowArrows a)}
 
   -- The MGS surface window
-  groupBox x 776 w 118 "MGS Window"
+  groupBox x 776 w 176 "MGS Window"
   mgsGroup x 790 w a7
   where
     toggle bx by width label a f = do
@@ -246,19 +255,27 @@ panel x0 app = do
 -- surface window if it was closed.
 mgsGroup :: Float -> Float -> Float -> App -> IO App
 mgsGroup x y w app = do
+  -- Surfaces <-> Volume
+  modePressed <- button (x + 10) y (w - 20) 24 ("Mode: " ++ show (appMode app) ++ "  (click to switch)")
+  let mode = if modePressed then (if appMode app == Volume then Surfaces else Volume) else appMode app
   s <-
-    labelled x y w "Surfaces" (show (appSurfaces app))
+    labelled x (y + 32) w "Surfaces (surface mode)" (show (appSurfaces app))
       1 (fromIntegral maxSurfaces) (fromIntegral (appSurfaces app))
   d <-
-    labelled x (y + 38) w "Detail (grid cells per side)" (show (appDetail app))
+    labelled x (y + 68) w "Detail (grid cells per side)" (show (appDetail app))
       (fromIntegral minDetail) (fromIntegral maxDetail) (fromIntegral (appDetail app))
+  sm <-
+    labelled x (y + 104) w "Smoothing (cells)" (printf "%.2f" (appSmoothing app))
+      0 maxSmoothing (appSmoothing app)
   let open = isJust (appRenderer app)
-  pressed <- button (x + 10) (y + 76) (w - 20) 24 (if open then "MGS window is open" else "Open MGS Window")
+  pressed <- button (x + 10) (y + 140) (w - 20) 24 (if open then "MGS window is open" else "Open MGS Window")
   r <- if pressed && not open then spawnRenderer else pure (appRenderer app)
   pure
     app
       { appSurfaces = round s
       , appDetail = round d
+      , appSmoothing = sm
+      , appMode = mode
       , appRenderer = r
       , appSent = if pressed && not open then Nothing else appSent app
       }

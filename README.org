@@ -68,7 +68,13 @@
      instead of terraced. The field is computed out past the escape
      radius around the centre of mass, where everything escapes at
      once, so the surfaces close on their own and are never cut off by
-     the reference cube. It follows the
+     the reference cube.
+   + Two ways to draw it, switched in the config window's "MGS Window"
+     group: =Volume= (the default), a glowing see-through cloud built up
+     from stacks of textured slices, brightest where escape times change
+     fastest; and =Surfaces=, the nested iso-surfaces. A "Smoothing"
+     slider blurs the field first (Gaussian, in grid cells), which
+     rounds off the grid-hugging facets and specks. It follows the
      config window live: every change to the stars or field parameters
      recomputes it, drawing a coarse grid at once and refining up to
      the chosen detail. The "MGS Window" group sets the number of

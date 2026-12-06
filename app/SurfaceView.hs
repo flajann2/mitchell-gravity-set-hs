@@ -29,10 +29,12 @@ import Control.Concurrent
   )
 import Control.DeepSeq (force)
 import Control.Exception (IOException, catch, evaluate)
+import Control.Parallel.Strategies (parList, rseq, withStrategy)
 import Control.Monad (forM_, void, when)
 import Data.IORef
 import Data.List (sortOn)
 import qualified Data.Vector.Storable as VS
+import qualified Data.Vector.Unboxed as VU
 import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
 import GHC.Float (castFloatToWord32)
@@ -67,6 +69,27 @@ data Chunk = Chunk
   -- ^ its vertices packed for the GPU as in 'uploadSurface', in pieces
   }
 
+-- | One axis's stack of slices of a volume-mode pass, handed from the
+-- worker to the GL thread: n slices of n x n RGBA pixels, slice after
+-- slice, rows of the slice's first axis (see 'volumeStack').
+data VolChunk = VolChunk
+  { vcJob :: !Int
+  , vcDetail :: !Int
+  , vcLastPass :: !Bool
+  , vcAxis :: !Int
+  -- ^ 0, 1, 2 for slices across x, y, z
+  , vcBox :: !Bounds
+  , vcPixels :: !(VS.Vector Word32)
+  }
+
+data Handoff = HSurface Chunk | HVolume VolChunk
+
+-- | Slice stacks of a volume pass uploaded so far, by axis.
+data VolStaging = VolStaging
+  { vsKey :: !(Int, Int)
+  , vsStacks :: [(Int, [Integer])]
+  }
+
 -- | Surfaces of a pass uploaded so far, waiting until the pass is
 -- complete to replace what is on screen (so it never shows half a pass).
 data Staging = Staging
@@ -87,8 +110,9 @@ type FieldCache = IORef [(([Star], FieldParms, Int), Field)]
 data Shared = Shared
   { latestJob :: IORef (Maybe (Int, RenderJob))
   , inputClosed :: IORef Bool
-  , handoff :: MVar Chunk
+  , handoff :: MVar Handoff
   -- ^ the worker blocks here until the GL thread takes each surface
+  -- (or each slice stack, in volume mode)
   , fieldCache :: FieldCache
   }
 
@@ -103,6 +127,8 @@ data View = View
   -- ^ grid and triangle count on screen
   , vBusy :: !Bool
   , vStaging :: Maybe Staging
+  , vVolume :: Maybe Slices
+  , vVolStaging :: Maybe VolStaging
   }
 
 surfaceMain :: IO ()
@@ -110,13 +136,13 @@ surfaceMain = do
   st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> newIORef []
   void (forkIO (reader st))
   void (forkIO (watchdog st))
-  runWindow 1100 850 "Mitchell Gravity Set: surfaces" (initial st) (stepView st)
+  runWindow 1100 850 "Mitchell Gravity Set" (initial st) (stepView st)
   where
     initial _ _ = do
       mat <- loadSurfaceMaterial
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -154,22 +180,34 @@ watchdog st = do
 -- over as soon as it is packed and waiting for the GL thread to take it
 -- before packing the next. A stale worker still winding down may hand
 -- over a surface or two; the GL thread drops them by job number.
-worker :: MVar Chunk -> FieldCache -> Int -> RenderJob -> IO ()
+worker :: MVar Handoff -> FieldCache -> Int -> RenderJob -> IO ()
 worker out cache jid job = do
   -- with the final field cached (only the surfaces changed, say) the
   -- coarse passes would just be thrown away: go straight to it
   final <- lookup (cacheKey job finalDetail) <$> readIORef cache
   let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
-    field <- cachedField cache job d (d == finalDetail)
-    -- each surface is built on demand from its index, so nothing holds
-    -- on to one after it is handed over (a shared list of surfaces
-    -- would keep every packed one alive until the pass ends)
-    let (count, surfaceAt) = computeLayers job field
-    forM_ [0 .. count - 1] $ \si -> do
-      let (solid, lazyPieces) = surfaceAt si
-      pieces <- evaluate (force lazyPieces)
-      putMVar out (Chunk jid d (i == length steps) si count solid pieces)
+    raw <- cachedField cache job d (d == finalDetail)
+    -- the blur is given in cells of the final grid; scale it to this
+    -- pass's grid so every pass is blurred by the same distance
+    let sigma = jobSmoothing job * fromIntegral d / fromIntegral finalDetail
+    field <- evaluate (smoothField sigma raw)
+    let lastPass = i == length steps
+    case jobMode job of
+      Surfaces -> do
+        -- each surface is built on demand from its index, so nothing
+        -- holds on to one after it is handed over (a shared list of
+        -- surfaces would keep every packed one alive until the pass ends)
+        let (count, surfaceAt) = computeLayers job field
+        forM_ [0 .. count - 1] $ \si -> do
+          let (solid, lazyPieces) = surfaceAt si
+          pieces <- evaluate (force lazyPieces)
+          putMVar out (HSurface (Chunk jid d lastPass si count solid pieces))
+      Volume -> do
+        voxels <- evaluate (volumeVoxels job field)
+        forM_ [2, 0, 1] $ \axis -> do
+          pixels <- evaluate (volumeStack axis d voxels)
+          putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) pixels))
   where
     finalDetail = last (refinements (jobDetail job))
 
@@ -229,17 +267,77 @@ computeLayers job field = (k, \si -> layer (k - 1 - si) (levels !! (k - 1 - si))
       vertex base alpha p0 n0 ++ vertex base alpha p1 n1 ++ vertex base alpha p2 n2
     vertex base alpha (V3 x y z) nv =
       let RGB r g b = shade base nv
-       in [float x, float y, float z, rgba (byte r) (byte g) (byte b) alpha]
+       in [float x, float y, float z, packRGBA (byte r) (byte g) (byte b) alpha]
     float = castFloatToWord32 . realToFrac
-    -- little-endian: r is the first byte in memory, as the GPU reads it
-    rgba r g b a = r .|. (g `shiftL` 8) .|. (b `shiftL` 16) .|. (a `shiftL` 24)
-    byte :: Float -> Word32
-    byte x = fromIntegral (round (255 * clamp01 x) :: Int)
 
 -- | Packed words per vertex and per triangle (see 'uploadSurface').
 wordsPerVertex, wordsPerTri :: Int
 wordsPerVertex = 4
 wordsPerTri = 3 * wordsPerVertex
+
+-- * Volume mode -------------------------------------------------------
+
+-- | Each grid point's colour and glow for volume rendering, packed RGBA,
+-- x fastest then y then z. Drawn additively (see 'drawVolume'), so a
+-- pixel's brightness is the sum of the glow along its line of sight.
+-- Glow comes mostly from where the escape time changes fast (the
+-- boundaries between regions), so the structure shows as glowing
+-- sheets you can see through, with a faint haze inside the set. The
+-- colour runs from blue for quick escapes to gold-white for none.
+-- Points near the escape radius are left dark: the jump there is the
+-- edge of the computed region, not part of the set.
+volumeVoxels :: RenderJob -> Field -> VS.Vector Word32
+volumeVoxels job f =
+  VS.concat (withStrategy (parList rseq) [VS.generate (n * n) (voxel k) | k <- [0 .. n - 1]])
+  where
+    fp = jobParms job
+    n = fieldCube f
+    vals = fieldIters f
+    lim = fromIntegral (iterLimit fp) :: Float
+    com = centerOfMass (jobStars job)
+    cutoff = escapeRadius fp * 0.95
+    gRef = lim / 6
+    -- the same total glow whatever the grid: more slices, less each
+    perSlice = 128 / fromIntegral n :: Float
+    val i j k = vals VU.! linearIndex n (clampI i, clampI j, clampI k)
+    clampI = max 0 . min (n - 1)
+    voxel k o =
+      let (j, i) = o `divMod` n
+          v = val i j k
+          gx = val (i + 1) j k - val (i - 1) j k
+          gy = val i (j + 1) k - val i (j - 1) k
+          gz = val i j (k + 1) - val i j (k - 1)
+          g = sqrt (gx * gx + gy * gy + gz * gz) / 2
+          t = log (1 + max 0 v) / log (1 + lim)
+          edge = clamp01 (g / gRef)
+          inside = norm (index2coord (fieldBounds f) n (i, j, k) ^-^ com) < cutoff
+          -- tuned against a Python preview of the default system: a
+          -- peak of about 0.8 of full brightness, nothing saturated
+          glowAmt = if inside then (0.02 * edge ** 1.5 + 0.0005 * t * t) * perSlice else 0
+          -- t squared spreads the colours: on a log scale most of the
+          -- escaping region sits high, and would all come out gold
+          RGB r gg b = shellColour (t * t)
+       in packRGBA (byte r) (byte gg) (byte b) (byte glowAmt)
+
+-- | One axis's stack of slices from the voxels: for axis 2 (z) the
+-- voxels as they are (slice k, rows y, columns x); for axis 0 (x) slice
+-- i with rows z and columns y; for axis 1 (y) slice j with rows z and
+-- columns x. 'drawVolume' maps each slice onto a quad the same way.
+volumeStack :: Int -> Int -> VS.Vector Word32 -> VS.Vector Word32
+volumeStack axis n voxels = case axis of
+  2 -> voxels
+  0 -> VS.generate (n * n * n) $ \ix ->
+    let (i, rest) = ix `divMod` (n * n); (k, j) = rest `divMod` n in at i j k
+  _ -> VS.generate (n * n * n) $ \ix ->
+    let (j, rest) = ix `divMod` (n * n); (k, i) = rest `divMod` n in at i j k
+  where
+    at i j k = voxels VS.! (i + n * (j + n * k))
+
+packRGBA :: Word32 -> Word32 -> Word32 -> Word32 -> Word32
+packRGBA r g b a = r .|. (g `shiftL` 8) .|. (b `shiftL` 16) .|. (a `shiftL` 24)
+
+byte :: Float -> Word32
+byte x = fromIntegral (round (255 * clamp01 x) :: Int)
 
 -- | Outermost to innermost: deep blue, violet, teal, green, amber, and
 -- a hot gold-white for the set.
@@ -285,7 +383,10 @@ stepView st _window v0 = do
   -- the next surface from the worker: upload it, and once its pass is
   -- complete, swap the whole pass onto the screen
   chunk <- tryTakeMVar (handoff st)
-  v2 <- maybe (pure v1) (receive v1) chunk
+  v2 <- case chunk of
+    Nothing -> pure v1
+    Just (HSurface c) -> receive v1 c
+    Just (HVolume c) -> receiveVolume v1 c
 
   let v3' = v2 {vCam = cam}
   frame background $ do
@@ -315,15 +416,48 @@ receive v ch
         then pure v {vStaging = Just staging {stTris = tris, stSurfaces = staged}}
         else do
           mapM_ (unloadSurface . snd) (vSurfaces v)
+          mapM_ unloadVolume (vVolume v)
           pure
             v
-              { vSurfaces = [(solid, s) | (_, solid, Just s) <- sortOn (\(ix, _, _) -> ix) staged]
+              { vVolume = Nothing
+              , vSurfaces = [(solid, s) | (_, solid, Just s) <- sortOn (\(ix, _, _) -> ix) staged]
               , vShown = Just (chDetail ch, tris)
               , vBusy = not (chLastPass ch)
               , vStaging = Nothing
               }
   where
     unloadStaged ss = mapM_ unloadSurface [s | (_, _, Just s) <- ss]
+
+-- | Take one slice stack from the worker, the volume-mode counterpart
+-- of 'receive': once all three axes of a pass are up, it replaces
+-- whatever is on screen (an older volume, or surfaces).
+receiveVolume :: View -> VolChunk -> IO View
+receiveVolume v vc
+  | vcJob vc /= vJobId v = pure v
+  | otherwise = do
+      let key = (vcJob vc, vcDetail vc)
+          n = vcDetail vc
+      staging <- case vVolStaging v of
+        Just s | vsKey s == key -> pure s
+        old -> do
+          mapM_ (mapM_ (unloadSlices . snd) . vsStacks) old
+          pure (VolStaging key [])
+      ids <- uploadSlices n (vcPixels vc)
+      let stacks = (vcAxis vc, ids) : vsStacks staging
+      case (lookup 0 stacks, lookup 1 stacks, lookup 2 stacks) of
+        (Just xs, Just ys, Just zs) -> do
+          mapM_ (unloadSurface . snd) (vSurfaces v)
+          mapM_ unloadVolume (vVolume v)
+          let Bounds lo hi = vcBox vc
+          pure
+            v
+              { vVolume = Just (Slices lo hi n xs ys zs)
+              , vSurfaces = []
+              , vShown = Just (n, 0)
+              , vBusy = not (vcLastPass vc)
+              , vVolStaging = Nothing
+              }
+        _ -> pure v {vVolStaging = Just staging {vsStacks = stacks}}
 
 background, gridColour, textColour :: Color
 background = rgb 8 10 22
@@ -342,6 +476,7 @@ drawView v = do
   opaqueSurfaces $ mapM_ (drawSurface mat . snd) (filter fst (vSurfaces v))
   -- inner shells first, so the outer ones blend over them
   translucentSurfaces $ mapM_ (drawSurface mat . snd) (filter (not . fst) (vSurfaces v))
+  mapM_ (drawVolume (camPos (vCam v))) (vVolume v)
   glowPass $ forM_ stars $ \(Star m p) -> glow p 2.5 0.8 (massColour m)
 
 hud :: View -> IO ()
@@ -350,7 +485,10 @@ hud v = do
         (Nothing, _) -> "Waiting for the config window..."
         (Just _, Nothing) -> "Computing..."
         (Just job, Just (d, tris)) ->
-          printf "Grid %d, %d surfaces, %d triangles%s" d (jobSurfaces job) tris $
-            if vBusy v then printf ", refining to %d..." (jobDetail job) else ("" :: String)
+          let what = case vVolume v of
+                Just _ -> "volume" :: String
+                Nothing -> printf "%d surfaces, %d triangles" (jobSurfaces job) tris
+           in printf "Grid %d, %s%s" d what $
+                if vBusy v then printf ", refining to %d..." (jobDetail job) else ("" :: String)
   text status 14 12 18 textColour
   text "Right-drag to orbit, wheel to zoom. Controls are in the config window." 14 36 14 (rgb 150 150 170)

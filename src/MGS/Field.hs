@@ -13,6 +13,7 @@ module MGS.Field
   , index2coord
   , coord2index
   , renderField
+  , smoothField
   , fieldAt
   ) where
 
@@ -85,3 +86,32 @@ fieldAt f idx@(i, j, k)
   | otherwise = Just (realToFrac (fieldIters f VU.! linearIndex n idx))
   where
     n = fieldCube f
+
+-- | Gaussian blur of a field, standard deviation @sigma@ in grid cells,
+-- as three one-dimensional passes (x, then y, then z), clamping at the
+-- edges. Escape times jump between neighbouring cells near the set's
+-- boundary; blurring turns those cliffs into slopes, so iso-surfaces
+-- pass smoothly between cells instead of hugging the grid, and lone
+-- specks fade out. Detail finer than @sigma@ is lost. @sigma@ below
+-- 0.05 returns the field unchanged.
+smoothField :: Double -> Field -> Field
+smoothField sigma f
+  | sigma < 0.05 || n < 2 = f
+  | otherwise = f {fieldIters = pass (n * n) (pass n (pass 1 (fieldIters f)))}
+  where
+    n = fieldCube f
+    r = max 1 (ceiling (3 * sigma)) :: Int
+    raw = [exp (negate (fromIntegral (d * d)) / (2 * sigma * sigma)) | d <- [-r .. r]]
+    weights = VU.fromList (map (\w -> realToFrac (w / sum raw)) raw) :: VU.Vector Float
+
+    -- blur along the axis whose neighbours are @stride@ apart
+    pass :: Int -> VU.Vector Float -> VU.Vector Float
+    pass stride v =
+      VU.concat (withStrategy (parList rdeepseq) [slice k | k <- [0 .. n - 1]])
+      where
+        slice k = VU.generate (n * n) $ \o ->
+          let idx = k * n * n + o
+              c = (idx `div` stride) `mod` n -- coordinate along the axis
+              base = idx - c * stride
+              tap t w = w * v VU.! (base + max 0 (min (n - 1) (c + t)) * stride)
+           in VU.sum (VU.imap (\ti w -> tap (ti - r) w) weights)
