@@ -187,6 +187,7 @@ data OrbitCam = OrbitCam
   , orbitPitch :: !Float
   , orbitDist :: !Float
   }
+  deriving (Eq)
 
 defaultOrbit :: OrbitCam
 defaultOrbit = OrbitCam (pi / 4) 0.6 380

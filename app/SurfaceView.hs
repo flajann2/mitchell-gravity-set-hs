@@ -153,6 +153,10 @@ data View = View
   -- ^ is the camera being dragged this frame?
   , vAccum :: Maybe Accum
   -- ^ where volume slices are added up before going on screen
+  , vAccumKey :: Maybe (OrbitCam, Int, Int, Bool, [Integer])
+  -- ^ what the buffer last added up: camera, window size, quick or
+  -- full, and which volume (its first slice's texture). The same key
+  -- means the same picture, so it is not drawn again
   , vRamp :: [RGB]
   -- ^ the escape-time colour ramp in use
   , vEdit :: Maybe RampEdit
@@ -197,6 +201,7 @@ surfaceMain = do
           , vShowStars = True
           , vDragging = False
           , vAccum = Nothing
+          , vAccumKey = Nothing
           , vRamp = stops
           , vEdit = Nothing
           , vSeenJob = 0
@@ -516,11 +521,17 @@ stepView st window v0 = do
   acc <- case vVolume v2 of
     Just _ -> ensureAccum (vAccum v2) (round sw) (round sh)
     Nothing -> pure (vAccum v2)
-  let v3' = v2 {vCam = cam, vDragging = dragNow, vAccum = acc}
-  -- add the volume up in the float buffer first (see 'Accum')
-  case (vVolume v3', acc) of
-    (Just vol, Just a) -> accumulate a cam (drawVolume dragNow (camPos cam) vol)
-    _ -> pure ()
+  -- add the volume up in the float buffer first (see 'Accum'), but only
+  -- when the picture would differ: a still camera reuses the last one,
+  -- so idle frames (dialogue open, say) cost next to nothing
+  key <- case (vVolume v2, acc) of
+    (Just vol, Just a) -> do
+      let k = (cam, round sw, round sh, dragNow, take 1 (slZ vol))
+      when (Just k /= vAccumKey v2) $
+        accumulate a cam (drawVolume dragNow (camPos cam) vol)
+      pure (Just k)
+    _ -> pure Nothing
+  let v3' = v2 {vCam = cam, vDragging = dragNow, vAccum = acc, vAccumKey = key}
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
   cubeKey <- cubeKeyPressed
