@@ -11,8 +11,9 @@
 -- CPU had made it.
 --
 -- GL calls must come from the drawing thread, so a run is advanced a
--- few slices per frame, within a time budget, and the window stays
--- responsive. Single precision means chaotic trajectories can end
+-- little each frame, within a time budget, and the window stays
+-- responsive. To keep each step short even on a fine grid, a slice is
+-- drawn in bands of rows (about 64k cells each), not all at once. Single precision means chaotic trajectories can end
 -- differently from the CPU's double precision in places; the set's
 -- structure is the same.
 module GpuField
@@ -59,7 +60,8 @@ data GpuField = GpuField
   { gfShader :: Shader
   , gfOk :: Bool
   -- ^ did the shader compile? (raylib falls back to its default shader)
-  , gfTarget :: Maybe (Int, RenderTexture)
+  , gfTarget :: Maybe ((Int, Int), RenderTexture)
+  -- ^ width and band height it was made for
   }
 
 -- | A field the worker thread wants computed, and where to put it.
@@ -77,6 +79,8 @@ data GpuRun = GpuRun
   { grReq :: FieldRequest
   , grNext :: !Int
   -- ^ the next z-slice to compute
+  , grRow :: !Int
+  -- ^ the next band within it starts at this row
   , grIters :: VUM.IOVector Float
   , grBasins :: VUM.IOVector Word8
   }
@@ -110,7 +114,7 @@ startRun wr gf req = do
       Bounds lo hi = frBox req
       sh = gfShader gf
       set name val = setShaderValue sh name val wr
-  gf' <- ensureTarget wr gf n
+  gf' <- ensureTarget wr gf n (bandRows n)
   set "boxLo" (ShaderUniformVec3 (vec3 lo))
   set "boxHi" (ShaderUniformVec3 (vec3 hi))
   set "n" (ShaderUniformInt n)
@@ -124,7 +128,7 @@ startRun wr gf req = do
     setShaderValueV sh "stars" (ShaderUniformVec4V [Vector4 (f x) (f y) (f z) (f m) | Star m (V3 x y z) <- stars]) wr
   iters <- VUM.unsafeNew (n * n * n)
   basins <- VUM.unsafeNew (n * n * n)
-  pure (gf', GpuRun req 0 iters basins)
+  pure (gf', GpuRun req 0 0 iters basins)
   where
     f = realToFrac :: Double -> Float
 
@@ -133,12 +137,16 @@ startRun wr gf req = do
 stepRun :: WindowResources -> GpuField -> GpuRun -> Double -> IO (Either GpuRun Field)
 stepRun wr gf run budget = do
   t0 <- getTime
-  let go r
-        | grNext r >= frN (grReq r) = Right <$> finish r
+  let n = frN (grReq run)
+      go r
+        | grNext r >= n = Right <$> finish r
         | otherwise = do
-            slice wr gf r
+            band wr gf r
             t <- getTime
-            let r' = r {grNext = grNext r + 1}
+            let row = grRow r + bandRows n
+                r'
+                  | row >= n = r {grNext = grNext r + 1, grRow = 0}
+                  | otherwise = r {grRow = row}
             if t - t0 < budget then go r' else pure (Left r')
   go run
   where
@@ -147,14 +155,22 @@ stepRun wr gf run budget = do
       basins <- VU.unsafeFreeze (grBasins r)
       pure (Field (frBox (grReq r)) (frN (grReq r)) iters basins)
 
--- | Render one z-slice with the shader and copy it into the run.
-slice :: WindowResources -> GpuField -> GpuRun -> IO ()
-slice wr gf run = case gfTarget gf of
+-- | Rows per band for a grid of side n: about 64k cells per draw.
+bandRows :: Int -> Int
+bandRows n = max 1 (min n (65536 `div` n))
+
+-- | Render one band of rows of one z-slice with the shader and copy it
+-- into the run.
+band :: WindowResources -> GpuField -> GpuRun -> IO ()
+band wr gf run = case gfTarget gf of
   Nothing -> pure ()
   Just (_, rt) -> do
     let req = grReq run
         n = frN req
         k = grNext run
+        row0 = grRow run
+        bh = bandRows n
+        rows = min bh (n - row0)
         Bounds (V3 _ _ z0) (V3 _ _ z1) = frBox req
         z = z0 + (z1 - z0) * fromIntegral k / fromIntegral (n - 1)
         limit = fromIntegral (iterLimit (frParms req)) :: Float
@@ -164,7 +180,8 @@ slice wr gf run = case gfTarget gf of
     -- the per-slice input; it is read when the batch is drawn, at
     -- endShaderMode, after this
     setShaderValue sh "zCoord" (ShaderUniformFloat (realToFrac z)) wr
-    drawRectangle 0 0 n n (Color 255 255 255 255)
+    setShaderValue sh "rowOffset" (ShaderUniformInt row0) wr
+    drawRectangle 0 0 n bh (Color 255 255 255 255)
     endShaderMode
     endTextureMode
     let tex = renderTexture'texture rt
@@ -172,13 +189,13 @@ slice wr gf run = case gfTarget gf of
       c'rlReadTexturePixels
         (fromIntegral (texture'id tex))
         (fromIntegral n)
-        (fromIntegral n)
+        (fromIntegral bh)
         (fromIntegral (fromEnum PixelFormatUncompressedR8G8B8A8))
     if px == nullPtr
       then pure ()
       else do
-        let base = k * n * n
-        forM_ [0 .. n * n - 1] $ \o -> do
+        let base = k * n * n + row0 * n
+        forM_ [0 .. rows * n - 1] $ \o -> do
           (hiB, loB, b) <- texel px o
           let q = fromIntegral hiB * 256 + fromIntegral loB :: Int
           VUM.unsafeWrite (grIters run) (base + o) (fromIntegral q / 65535 * limit)
@@ -192,14 +209,14 @@ texel p o = do
   b <- peekByteOff (castPtr p :: Ptr Word8) (4 * o + 2)
   pure (r, g, b)
 
--- | A render texture of side n, reusing the last one if it fits.
-ensureTarget :: WindowResources -> GpuField -> Int -> IO GpuField
-ensureTarget wr gf n = case gfTarget gf of
-  Just (m, _) | m == n -> pure gf
+-- | A render texture n wide and h high, reusing the last one if it fits.
+ensureTarget :: WindowResources -> GpuField -> Int -> Int -> IO GpuField
+ensureTarget wr gf n h = case gfTarget gf of
+  Just (m, _) | m == (n, h) -> pure gf
   old -> do
     forM_ old $ \(_, rt) -> unloadRenderTexture rt wr
-    rt <- loadRenderTexture n n
-    pure gf {gfTarget = Just (n, rt)}
+    rt <- loadRenderTexture n h
+    pure gf {gfTarget = Just ((n, h), rt)}
 
 vec3 :: V3 -> Vector3
 vec3 (V3 x y z) = Vector3 (realToFrac x) (realToFrac y) (realToFrac z)
@@ -215,6 +232,7 @@ fragmentShader =
     , "uniform vec3 boxHi;"
     , "uniform int n;"
     , "uniform float zCoord;"
+    , "uniform int rowOffset;"
     , "uniform vec3 com;"
     , "uniform float G;"
     , "uniform float dt;"
@@ -224,7 +242,7 @@ fragmentShader =
     , "uniform vec4 stars[64];"
     , ""
     , "void main() {"
-    , "  ivec2 ij = ivec2(gl_FragCoord.xy);"
+    , "  ivec2 ij = ivec2(gl_FragCoord.xy) + ivec2(0, rowOffset);"
     , "  float span = float(n - 1);"
     , "  vec3 p = vec3(mix(boxLo.x, boxHi.x, float(ij.x) / span),"
     , "                mix(boxLo.y, boxHi.y, float(ij.y) / span),"

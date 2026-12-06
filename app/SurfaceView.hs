@@ -40,6 +40,7 @@ import qualified Data.Vector.Storable as VS
 import qualified Data.Vector.Unboxed as VU
 import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
+import GHC.Clock (getMonotonicTime)
 import GHC.Float (castFloatToWord32)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.IO (hIsEOF, stdin)
@@ -92,6 +93,9 @@ data Handoff = HSurface Chunk | HVolume VolChunk
 data VolStaging = VolStaging
   { vsKey :: !(Int, Int)
   , vsStacks :: [(Int, [Integer])]
+  , vsPending :: Maybe (VolChunk, Int, [Integer])
+  -- ^ a stack being uploaded a few slices a frame: the chunk, the next
+  -- slice, and the texture ids so far (newest first)
   }
 
 -- | Surfaces of a pass uploaded so far, waiting until the pass is
@@ -141,6 +145,8 @@ data View = View
   -- ^ a field being computed on the graphics card
   , vShowCube :: !Bool
   -- ^ draw the +-100 reference cube?
+  , vDragging :: !Bool
+  -- ^ is the camera being dragged this frame?
   }
 
 surfaceMain :: IO ()
@@ -155,7 +161,7 @@ surfaceMain = do
       gpu <- loadGpuField
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True False)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -327,7 +333,8 @@ volumeByStar job f =
     basins = fieldBasins f
     com = centerOfMass (jobStars job)
     cutoff = escapeRadius fp * 0.95
-    perSlice = 128 / fromIntegral n :: Float
+    -- stored at a fixed scale; drawVolume divides by the slice count
+    perSlice = volumeGlowScale
     basin i j k = basins VU.! linearIndex n (clampI i, clampI j, clampI k)
     clampI = max 0 . min (n - 1)
     voxel k o =
@@ -362,7 +369,8 @@ volumeByEscape job f =
     cutoff = escapeRadius fp * 0.95
     gRef = lim / 6
     -- the same total glow whatever the grid: more slices, less each
-    perSlice = 128 / fromIntegral n :: Float
+    -- stored at a fixed scale; drawVolume divides by the slice count
+    perSlice = volumeGlowScale
     val i j k = vals VU.! linearIndex n (clampI i, clampI j, clampI k)
     clampI = max 0 . min (n - 1)
     voxel k o =
@@ -444,18 +452,22 @@ stepView st window v0 = do
           pure v0 {vJobId = jid, vJob = Just job, vWorker = Just tid, vBusy = True}
     _ -> pure v0
 
-  -- the next surface from the worker: upload it, and once its pass is
-  -- complete, swap the whole pass onto the screen
-  -- graphics-card field work for the worker, a slice budget per frame
-  v1g <- serveGpu st window v1
+  -- graphics-card field work for the worker, a time budget per frame,
+  -- paused while the camera is dragged so dragging stays smooth
+  dragNow <- orbitDragging
+  v1g <- if dragNow then pure v1 else serveGpu st window v1
 
-  chunk <- tryTakeMVar (handoff st)
+  -- finish uploading a slice stack before taking the next thing from
+  -- the worker (a surface, or a volume's next stack); a complete pass
+  -- replaces what is on screen
+  v1u <- continueVolume v1g
+  chunk <- if uploading v1u then pure Nothing else tryTakeMVar (handoff st)
   v2 <- case chunk of
-    Nothing -> pure v1g
-    Just (HSurface c) -> receive v1g c
-    Just (HVolume c) -> receiveVolume v1g c
+    Nothing -> pure v1u
+    Just (HSurface c) -> receive v1u c
+    Just (HVolume c) -> receiveVolume v1u c
 
-  let v3' = v2 {vCam = cam}
+  let v3' = v2 {vCam = cam, vDragging = dragNow}
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
   key <- cubeKeyPressed
@@ -530,14 +542,56 @@ receiveVolume v vc
   | vcJob vc /= vJobId v = pure v
   | otherwise = do
       let key = (vcJob vc, vcDetail vc)
-          n = vcDetail vc
       staging <- case vVolStaging v of
         Just s | vsKey s == key -> pure s
         old -> do
-          mapM_ (mapM_ (unloadSlices . snd) . vsStacks) old
-          pure (VolStaging key [])
-      ids <- uploadSlices n (vcPixels vc)
-      let stacks = (vcAxis vc, ids) : vsStacks staging
+          mapM_ dropStaging old
+          pure (VolStaging key [] Nothing)
+      continueVolume v {vVolStaging = Just staging {vsPending = Just (vc, 0, [])}}
+
+-- | Is a slice stack still part-way up? (No new chunk is taken until it
+-- is done, so the worker waits, and only one stack sits in RAM.)
+uploading :: View -> Bool
+uploading v = maybe False (isJust . vsPending) (vVolStaging v)
+
+-- | Free a part-built volume, pending uploads and all.
+dropStaging :: VolStaging -> IO ()
+dropStaging s = do
+  mapM_ (unloadSlices . snd) (vsStacks s)
+  mapM_ (\(_, _, ids) -> unloadSlices ids) (vsPending s)
+
+-- | Upload more of the pending stack, about 4 ms worth (just one slice
+-- while the camera is dragged); when the stack is done, file it, and
+-- when all three are, put the volume on screen.
+continueVolume :: View -> IO View
+continueVolume v = case vVolStaging v of
+  Just staging
+    | Just (vc, next, ids) <- vsPending staging ->
+        if vcJob vc /= vJobId v
+          then do
+            dropStaging staging
+            pure v {vVolStaging = Nothing}
+          else do
+            quick <- orbitDragging
+            t0 <- getMonotonicTime
+            let n = vcDetail vc
+                go s acc = do
+                  tid <- uploadSlice n (vcPixels vc) s
+                  t <- getMonotonicTime
+                  let acc' = tid : acc
+                  if s + 1 < n && not quick && t - t0 < 0.004
+                    then go (s + 1) acc'
+                    else pure (s + 1, acc')
+            (next', ids') <- go next ids
+            if next' < n
+              then pure v {vVolStaging = Just staging {vsPending = Just (vc, next', ids')}}
+              else finishStack v staging {vsPending = Nothing} vc (reverse ids')
+  _ -> pure v
+
+finishStack :: View -> VolStaging -> VolChunk -> [Integer] -> IO View
+finishStack v staging vc ids = do
+      let n = vcDetail vc
+          stacks = (vcAxis vc, ids) : vsStacks staging
       case (lookup 0 stacks, lookup 1 stacks, lookup 2 stacks) of
         (Just xs, Just ys, Just zs) -> do
           mapM_ (unloadSurface . snd) (vSurfaces v)
@@ -552,6 +606,7 @@ receiveVolume v vc
               , vVolStaging = Nothing
               }
         _ -> pure v {vVolStaging = Just staging {vsStacks = stacks}}
+
 
 background, gridColour, textColour :: Color
 background = rgb 0 0 0
@@ -574,7 +629,7 @@ drawView v = do
   opaqueSurfaces $ mapM_ (drawSurface mat . snd) (filter fst (vSurfaces v))
   -- inner shells first, so the outer ones blend over them
   translucentSurfaces $ mapM_ (drawSurface mat . snd) (filter (not . fst) (vSurfaces v))
-  mapM_ (drawVolume (camPos (vCam v))) (vVolume v)
+  mapM_ (drawVolume (vDragging v) (camPos (vCam v))) (vVolume v)
   glowPass $ forM_ coloured $ \(c, Star _ p) -> glow p 2.5 0.8 c
 
 hud :: View -> IO ()

@@ -37,6 +37,9 @@ module Gfx
   , opaqueSurfaces
   , Slices (..)
   , uploadSlices
+  , uploadSlice
+  , volumeGlowScale
+  , orbitDragging
   , unloadSlices
   , unloadVolume
   , drawVolume
@@ -426,22 +429,25 @@ data Slices = Slices
 -- each), consecutive in the vector, as linearly filtered textures. Must
 -- run on the GL thread.
 uploadSlices :: Int -> VS.Vector Word32 -> IO [Integer]
-uploadSlices n pixels = VS.unsafeWith pixels $ \p ->
-  forM [0 .. n - 1] $ \s -> do
-    tid <-
-      toInteger
-        <$> c'rlLoadTexture
-          (castPtr p `plusPtr` (s * n * n * sizeOf (0 :: Word32)))
-          (fromIntegral n)
-          (fromIntegral n)
-          (fromIntegral (fromEnum RLPixelFormatUncompressedR8G8B8A8))
-          1
-    -- smooth between texels, and no wrapping across the edges
-    rlTextureParameters tid RLTextureParamMagFilter glLinear
-    rlTextureParameters tid RLTextureParamMinFilter glLinear
-    rlTextureParameters tid RLTextureParamWrapS glClampToEdge
-    rlTextureParameters tid RLTextureParamWrapT glClampToEdge
-    pure tid
+uploadSlices n pixels = forM [0 .. n - 1] (uploadSlice n pixels)
+
+-- | Upload slice s of such a stack; slices can go up a few at a time.
+uploadSlice :: Int -> VS.Vector Word32 -> Int -> IO Integer
+uploadSlice n pixels s = VS.unsafeWith pixels $ \p -> do
+  tid <-
+    toInteger
+      <$> c'rlLoadTexture
+        (castPtr p `plusPtr` (s * n * n * sizeOf (0 :: Word32)))
+        (fromIntegral n)
+        (fromIntegral n)
+        (fromIntegral (fromEnum RLPixelFormatUncompressedR8G8B8A8))
+        1
+  -- smooth between texels, and no wrapping across the edges
+  rlTextureParameters tid RLTextureParamMagFilter glLinear
+  rlTextureParameters tid RLTextureParamMinFilter glLinear
+  rlTextureParameters tid RLTextureParamWrapS glClampToEdge
+  rlTextureParameters tid RLTextureParamWrapT glClampToEdge
+  pure tid
   where
     glLinear = 0x2601
     glClampToEdge = 0x812F
@@ -452,12 +458,26 @@ unloadSlices = mapM_ rlUnloadTexture
 unloadVolume :: Slices -> IO ()
 unloadVolume s = mapM_ unloadSlices [slX s, slY s, slZ s]
 
+-- | Slice textures store glow at this multiple of what one slice of a
+-- 128 grid adds; 'drawVolume' scales it back down for the actual
+-- number of slices drawn. Storing it large keeps faint glow from
+-- rounding to zero in 8 bits on fine grids.
+volumeGlowScale :: Float
+volumeGlowScale = 16
+
+-- | Is the camera being dragged (right mouse button held)?
+orbitDragging :: IO Bool
+orbitDragging = isMouseButtonDown MouseButtonRight
+
 -- | Draw a volume from where the camera is: the stack across the axis
 -- that points most nearly at the camera, each slice a quad covering
 -- the grid (half a cell beyond the outer points, so texel centres sit
--- on grid points), added onto the scene without writing depth.
-drawVolume :: V3 -> Slices -> IO ()
-drawVolume eye s = do
+-- on grid points), added onto the scene without writing depth. While
+-- @quick@ (the camera is being dragged), only every k-th slice is drawn,
+-- k times as bright, for at most 128: same picture, a fraction of the
+-- work, so dragging stays smooth on fine grids.
+drawVolume :: Bool -> V3 -> Slices -> IO ()
+drawVolume quick eye s = do
   let V3 x0 y0 z0 = slLo s
       V3 x1 y1 z1 = slHi s
       n = slN s
@@ -468,10 +488,17 @@ drawVolume eye s = do
       at lo hi k = lo + (hi - lo) * fromIntegral k / fromIntegral (n - 1)
       f = realToFrac :: Double -> Float
       vtx u v x y z = rlTexCoord2f u v >> rlVertex3f (f x) (f y) (f z)
+      step = if quick then max 1 (n `div` 128) else 1
+      every :: [a] -> [a]
+      every xs = [x | (ix, x) <- zip [0 :: Int ..] xs, ix `mod` step == 0]
+      -- scale stored glow to this many slices (see 'volumeGlowScale')
+      alpha =
+        fromIntegral
+          (round (255 * clamp01 (128 / fromIntegral n * fromIntegral step / volumeGlowScale)) :: Int)
       quad tid corners = do
         rlSetTexture tid
         rlBegin RLQuads
-        rlColor4ub 255 255 255 255
+        rlColor4ub 255 255 255 alpha
         sequence_ corners
         rlEnd
       axis
@@ -482,15 +509,15 @@ drawVolume eye s = do
     rlDisableBackfaceCulling
     case axis of
       -- slice i: columns y, rows z
-      0 -> forM_ (zip [0 :: Int ..] (slX s)) $ \(i, tid) ->
+      0 -> forM_ (every (zip [0 :: Int ..] (slX s))) $ \(i, tid) ->
         let x = at x0 x1 i
          in quad tid [vtx 0 0 x ay0 az0, vtx 1 0 x ay1 az0, vtx 1 1 x ay1 az1, vtx 0 1 x ay0 az1]
       -- slice j: columns x, rows z
-      1 -> forM_ (zip [0 :: Int ..] (slY s)) $ \(j, tid) ->
+      1 -> forM_ (every (zip [0 :: Int ..] (slY s))) $ \(j, tid) ->
         let y = at y0 y1 j
          in quad tid [vtx 0 0 ax0 y az0, vtx 1 0 ax1 y az0, vtx 1 1 ax1 y az1, vtx 0 1 ax0 y az1]
       -- slice k: columns x, rows y
-      _ -> forM_ (zip [0 :: Int ..] (slZ s)) $ \(k, tid) ->
+      _ -> forM_ (every (zip [0 :: Int ..] (slZ s))) $ \(k, tid) ->
         let z = at z0 z1 k
          in quad tid [vtx 0 0 ax0 ay0 z, vtx 1 0 ax1 ay0 z, vtx 1 1 ax1 ay1 z, vtx 0 1 ax0 ay1 z]
     rlSetTexture 0
