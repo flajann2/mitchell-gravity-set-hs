@@ -9,19 +9,29 @@
 --   * a reader keeps only the newest job;
 --   * a worker computes the field and surfaces for it, coarse grids
 --     first, and is killed and restarted the moment a newer job comes;
---   * the main (GL) thread uploads each finished pass and draws.
+--   * the main (GL) thread uploads each surface as it comes, swaps a
+--     pass onto the screen once all its surfaces are up, and draws.
 --
 -- When the config window closes, our stdin closes and we exit too. A
 -- watchdog thread backs that up: if the config process goes away (our
 -- parent changes) or a normal exit stalls, it ends the process outright.
 module SurfaceView (surfaceMain) where
 
-import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
+import Control.Concurrent
+  ( MVar
+  , ThreadId
+  , forkIO
+  , killThread
+  , newEmptyMVar
+  , putMVar
+  , threadDelay
+  , tryTakeMVar
+  )
 import Control.DeepSeq (force)
 import Control.Exception (IOException, catch, evaluate)
-import Control.Monad (forM, forM_, void, when)
+import Control.Monad (forM_, void, when)
 import Data.IORef
-import Data.Maybe (catMaybes)
+import Data.List (sortOn)
 import qualified Data.Vector.Storable as VS
 import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
@@ -40,16 +50,30 @@ import MGS.Surface
 import MGS.Vec
 import Palette
 
--- | One finished pass: which job and grid it is for, and the surfaces
--- inner first, each flagged opaque or not, as coloured corner triples.
-data Pass = Pass
-  { passJob :: !Int
-  , passDetail :: !Int
-  , passFinal :: !Bool
-  , passTris :: !Int
-  , passLayers :: [(Bool, [VS.Vector Word32])]
-  -- ^ per surface, inner first: solid?, and its vertices packed for the
-  -- GPU as in 'uploadSurface', in pieces (one per z-layer)
+-- | One surface of one pass, handed from the worker to the GL thread.
+-- Surfaces go over one at a time, so only one surface's packed
+-- vertices sit in RAM at once, not a whole pass's worth.
+data Chunk = Chunk
+  { chJob :: !Int
+  , chDetail :: !Int
+  , chLastPass :: !Bool
+  -- ^ is this pass the final refinement?
+  , chIndex :: !Int
+  -- ^ which surface, 0 = innermost
+  , chCount :: !Int
+  -- ^ how many surfaces this pass has
+  , chSolid :: !Bool
+  , chPieces :: [VS.Vector Word32]
+  -- ^ its vertices packed for the GPU as in 'uploadSurface', in pieces
+  }
+
+-- | Surfaces of a pass uploaded so far, waiting until the pass is
+-- complete to replace what is on screen (so it never shows half a pass).
+data Staging = Staging
+  { stKey :: !(Int, Int)
+  -- ^ job and grid size
+  , stTris :: !Int
+  , stSurfaces :: [(Int, Bool, Maybe Surface)]
   }
 
 -- | Fields already computed, by stars, parameters and grid size, so a
@@ -63,8 +87,8 @@ type FieldCache = IORef [(([Star], FieldParms, Int), Field)]
 data Shared = Shared
   { latestJob :: IORef (Maybe (Int, RenderJob))
   , inputClosed :: IORef Bool
-  , finished :: IORef (Maybe Pass)
-  -- ^ the newest finished pass not yet on screen
+  , handoff :: MVar Chunk
+  -- ^ the worker blocks here until the GL thread takes each surface
   , fieldCache :: FieldCache
   }
 
@@ -78,11 +102,12 @@ data View = View
   , vShown :: Maybe (Int, Int)
   -- ^ grid and triangle count on screen
   , vBusy :: !Bool
+  , vStaging :: Maybe Staging
   }
 
 surfaceMain :: IO ()
 surfaceMain = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newIORef Nothing <*> newIORef []
+  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> newIORef []
   void (forkIO (reader st))
   void (forkIO (watchdog st))
   runWindow 1100 850 "Mitchell Gravity Set: surfaces" (initial st) (stepView st)
@@ -91,7 +116,7 @@ surfaceMain = do
       mat <- loadSurfaceMaterial
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -125,10 +150,11 @@ watchdog st = do
           else loop ticks
   loop 0
 
--- | Compute every refinement of a job in turn, handing each over as it
--- finishes. A pass only replaces one for the same or an older job, so a
--- stale worker that is still winding down can never hide a newer pass.
-worker :: IORef (Maybe Pass) -> FieldCache -> Int -> RenderJob -> IO ()
+-- | Compute every refinement of a job in turn, handing each surface
+-- over as soon as it is packed and waiting for the GL thread to take it
+-- before packing the next. A stale worker still winding down may hand
+-- over a surface or two; the GL thread drops them by job number.
+worker :: MVar Chunk -> FieldCache -> Int -> RenderJob -> IO ()
 worker out cache jid job = do
   -- with the final field cached (only the surfaces changed, say) the
   -- coarse passes would just be thrown away: go straight to it
@@ -136,12 +162,10 @@ worker out cache jid job = do
   let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
     field <- cachedField cache job d (d == finalDetail)
-    layers <- evaluate (force (computeLayers job field))
-    let tris = sum [VS.length v `div` wordsPerTri | (_, vs) <- layers, v <- vs]
-        pass = Pass jid d (i == length steps) tris layers
-    atomicModifyIORef' out $ \old -> case old of
-      Just p | passJob p > jid -> (old, ())
-      _ -> (Just pass, ())
+    let surfaces = computeLayers job field
+    forM_ (zip [0 ..] surfaces) $ \(si, (solid, lazyPieces)) -> do
+      pieces <- evaluate (force lazyPieces)
+      putMVar out (Chunk jid d (i == length steps) si (length surfaces) solid pieces)
   where
     finalDetail = last (refinements (jobDetail job))
 
@@ -247,24 +271,14 @@ stepView st _window v0 = do
           -- killThread waits until the target takes the exception; do
           -- that waiting on another thread so drawing never stalls
           mapM_ (void . forkIO . killThread) (vWorker v0)
-          tid <- forkIO (worker (finished st) (fieldCache st) jid job)
+          tid <- forkIO (worker (handoff st) (fieldCache st) jid job)
           pure v0 {vJobId = jid, vJob = Just job, vWorker = Just tid, vBusy = True}
     _ -> pure v0
 
-  -- a finished pass for the current job: swap it onto the GPU
-  done <- atomicModifyIORef' (finished st) (\p -> (Nothing, p))
-  v2 <- case done of
-    Just pass
-      | passJob pass == vJobId v1 -> do
-          mapM_ (unloadSurface . snd) (vSurfaces v1)
-          ups <- forM (passLayers pass) $ \(solid, vs) -> fmap ((,) solid) <$> uploadSurface vs
-          pure
-            v1
-              { vSurfaces = catMaybes ups
-              , vShown = Just (passDetail pass, passTris pass)
-              , vBusy = not (passFinal pass)
-              }
-    _ -> pure v1
+  -- the next surface from the worker: upload it, and once its pass is
+  -- complete, swap the whole pass onto the screen
+  chunk <- tryTakeMVar (handoff st)
+  v2 <- maybe (pure v1) (receive v1) chunk
 
   let v3' = v2 {vCam = cam}
   frame background $ do
@@ -272,6 +286,37 @@ stepView st _window v0 = do
     scene3D cam (drawView v3')
     hud v3'
   pure v3'
+
+-- | Take one surface from the worker. Surfaces of a stale job are
+-- dropped; a surface of a new pass starts a fresh staging area (freeing
+-- any half-uploaded older pass); a pass's last surface puts the whole
+-- pass on screen in place of the old one.
+receive :: View -> Chunk -> IO View
+receive v ch
+  | chJob ch /= vJobId v = pure v
+  | otherwise = do
+      let key = (chJob ch, chDetail ch)
+      staging <- case vStaging v of
+        Just s | stKey s == key -> pure s
+        old -> do
+          mapM_ (unloadStaged . stSurfaces) old
+          pure (Staging key 0 [])
+      surf <- uploadSurface (chPieces ch)
+      let tris = stTris staging + sum [VS.length p `div` wordsPerTri | p <- chPieces ch]
+          staged = (chIndex ch, chSolid ch, surf) : stSurfaces staging
+      if length staged < chCount ch
+        then pure v {vStaging = Just staging {stTris = tris, stSurfaces = staged}}
+        else do
+          mapM_ (unloadSurface . snd) (vSurfaces v)
+          pure
+            v
+              { vSurfaces = [(solid, s) | (_, solid, Just s) <- sortOn (\(ix, _, _) -> ix) staged]
+              , vShown = Just (chDetail ch, tris)
+              , vBusy = not (chLastPass ch)
+              , vStaging = Nothing
+              }
+  where
+    unloadStaged ss = mapM_ unloadSurface [s | (_, _, Just s) <- ss]
 
 background, gridColour, textColour :: Color
 background = rgb 8 10 22
