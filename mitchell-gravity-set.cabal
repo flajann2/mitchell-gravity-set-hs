@@ -27,7 +27,7 @@ bug-reports:        https://github.com/flajann2/mitchell-gravity-set-hs/issues
 license:            MIT
 license-file:       LICENSE
 author:             Fred Mitchell
-maintainer:         fred.mitchell@gmx.de
+maintainer:         fred.mitchell@atomlogik.de
 copyright:          2020-2026 Fred Mitchell
 category:           Graphics, Math
 build-type:         Simple
