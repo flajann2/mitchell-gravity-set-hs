@@ -250,9 +250,11 @@
     window shows the new one.
 
     The slice is computed straight from the gravity at the slice
-    window's own pixel resolution, in double precision, not sampled from
-    the 3D grid, so it is as sharp as the window and can be explored on
-    its own:
+    window's own pixel resolution, not sampled from the 3D grid, so it is
+    as sharp as the window and can be explored on its own. It is computed
+    on the graphics card while single precision can tell its pixels
+    apart, and deeper than that on the CPU in double precision; the
+    second line of the window says which.
     + *Mouse wheel*: zoom in or out about the mouse.
     + *Left-drag*: pan.
     + ~=~ / ~-~: zoom in or out about the centre.
@@ -260,8 +262,8 @@
     + =M=: colour by escape time (the same ramp as the volume) or by
       closest star.
 
-    It too starts coarse and sharpens, at 1/8, 1/4, 1/2 and then full
-    resolution. When the stars, field parameters or colours change, an
+    It too starts coarse and sharpens: at 1/4 and then full resolution
+    on the graphics card, at 1/8, 1/4, 1/2 and full on the CPU. When the stars, field parameters or colours change, an
     open slice is recomputed with them, keeping any zoom made in the
     slice window.
 

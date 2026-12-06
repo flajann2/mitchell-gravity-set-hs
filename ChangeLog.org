@@ -10,8 +10,9 @@
      single precision are computed on the CPU in double precision.
    + 2D slices (P): a plane at any angle, facing the camera, computed
      at full pixel resolution from the gravity in a third window
-     (=mgs --slice=), which zooms and pans on its own. New library
-     module =MGS.Slice=.
+     (=mgs --slice=), which zooms and pans on its own. Computed on the
+     GPU (the field shader's physics, shared) while single precision
+     holds, else on the CPU in double. New library module =MGS.Slice=.
 
 ** 0.2.0.0 -- 2026-12-05
 

@@ -14,6 +14,11 @@
 -- The slice can be explored on its own: the wheel zooms in and out at
 -- the mouse, a left drag pans, R goes back to the slice as it was sent,
 -- M switches between colouring by escape time and by closest star.
+--
+-- While single-precision floats can tell neighbouring pixels apart, the
+-- slice is computed on the graphics card (by the GL thread, a band of
+-- rows at a time within a time budget per frame, like the 3D field);
+-- deeper than that, on the CPU in double precision.
 module SliceView (sliceMain) where
 
 import Control.Concurrent (MVar, ThreadId, forkIO, killThread, newEmptyMVar, putMVar, threadDelay, tryTakeMVar)
@@ -31,6 +36,7 @@ import System.Posix.Process (exitImmediately, getParentProcessID)
 import Text.Printf (printf)
 
 import Gfx
+import GpuField
 import MGS.Physics
 import MGS.Slice
 import MGS.Surface (Colouring (..))
@@ -72,6 +78,23 @@ data View = View
   -- ^ the window size the current run is for
   , vDrag :: Maybe (Float, Float)
   -- ^ where a left drag started, while one is going on
+  , vGpu :: GpuSlice
+  , vGpuRun :: Maybe GpuPasses
+  -- ^ passes still to compute on the graphics card, for the current run
+  , vOnGpu :: !Bool
+  -- ^ is the current run on the graphics card?
+  }
+
+-- | A run on the graphics card: what it is for, the passes (pixel
+-- scale) still to do, and the one under way.
+data GpuPasses = GpuPasses
+  { gpRun :: !Int
+  , gpJob :: SliceJob
+  , gpColouring :: !Colouring
+  , gpPlane :: !SlicePlane
+  , gpSize :: !(Int, Int)
+  , gpScales :: [Int]
+  , gpCurrent :: Maybe (Int, SliceRun)
   }
 
 sliceMain :: IO ()
@@ -79,9 +102,11 @@ sliceMain = do
   st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar
   void (forkIO (reader st))
   void (forkIO (watchdog st))
-  runWindow 820 820 "MGS 2D slice" (\_ -> pure initial) (stepView st)
+  runWindow 820 820 "MGS 2D slice" (\_ -> initial) (stepView st)
   where
-    initial = View Nothing 0 Nothing Nothing 0 Nothing Nothing False (0, 0) (0, 0) Nothing
+    initial = do
+      gpu <- loadGpuSlice
+      pure (View Nothing 0 Nothing Nothing 0 Nothing Nothing False (0, 0) (0, 0) Nothing gpu Nothing False)
 
 reader :: Shared -> IO ()
 reader st = loop `catch` \(_ :: IOException) -> writeIORef (inputClosed st) True
@@ -143,7 +168,7 @@ colourise job colouring iters basins = VS.generate (VU.length iters) pixel
     byte x = fromIntegral (round (255 * clamp01 x) :: Int) :: Word32
 
 stepView :: Shared -> Window -> View -> IO View
-stepView st _ v0 = do
+stepView st window v0 = do
   closed <- readIORef (inputClosed st)
   when closed exitSuccess
   (sw, sh) <- screenSize
@@ -207,14 +232,15 @@ stepView st _ v0 = do
       changed = plane2 /= plane0 || colouring /= vColouring v1 || size /= vSize v1
   v3 <- if changed && not down then restart st v2 size else pure v2
 
-  -- take a finished pass
-  pass <- tryTakeMVar (passes st)
+  -- graphics-card work for this frame, or a finished pass from the CPU
+  (v3g, gpass) <- stepGpu window v3
+  pass <- maybe (tryTakeMVar (passes st)) (pure . Just) gpass
   v4 <- case pass of
-    Just pa' | paRun pa' == vRun v3 -> do
+    Just pa' | paRun pa' == vRun v3g -> do
       img <- uploadImage (paW pa') (paH pa') (paPixels pa')
-      mapM_ (unloadImage . fst) (vImage v3)
-      pure v3 {vImage = Just (img, paPlane pa'), vBusy = not (paLast pa'), vRes = (paW pa', paH pa')}
-    _ -> pure v3
+      mapM_ (unloadImage . fst) (vImage v3g)
+      pure v3g {vImage = Just (img, paPlane pa'), vBusy = not (paLast pa'), vRes = (paW pa', paH pa')}
+    _ -> pure v3g
 
   frame (rgb 0 0 0) $ do
     -- the newest picture, placed where its plane falls in the current
@@ -246,15 +272,59 @@ stepView st _ v0 = do
 effColouring :: View -> SliceJob -> Colouring
 effColouring v job = fromMaybe (sjColouring job) (vColouring v)
 
--- | Start a fresh worker for the current plane and window size.
+-- | Start computing the current plane at this window size: on the
+-- graphics card when it is precise enough there, else a fresh CPU worker.
 restart :: Shared -> View -> (Int, Int) -> IO View
-restart st v size = case (vJob v, vPlane v) of
+restart st v size@(w, h) = case (vJob v, vPlane v) of
   (Just job, Just plane) -> do
     mapM_ (void . forkIO . killThread) (vWorker v)
     let rid = vRun v + 1
-    tid <- forkIO (worker (passes st) rid job (effColouring v job) plane size)
-    pure v {vRun = rid, vWorker = Just tid, vBusy = True, vSize = size}
+        colouring = effColouring v job
+    if gpuSliceAvailable (vGpu v) && slicePrecise plane w h
+      then
+        -- quick: a quarter-resolution pass, then the full one
+        pure
+          v
+            { vRun = rid
+            , vWorker = Nothing
+            , vGpuRun = Just (GpuPasses rid job colouring plane size [4, 1] Nothing)
+            , vOnGpu = True
+            , vBusy = True
+            , vSize = size
+            }
+      else do
+        tid <- forkIO (worker (passes st) rid job colouring plane size)
+        pure v {vRun = rid, vWorker = Just tid, vGpuRun = Nothing, vOnGpu = False, vBusy = True, vSize = size}
   _ -> pure v {vSize = size}
+
+-- | Advance graphics-card work by about 12 ms: start the next pass if
+-- none is under way, or compute more of the current one. A finished
+-- pass is coloured and returned, to be shown like a CPU one.
+stepGpu :: Window -> View -> IO (View, Maybe Pass)
+stepGpu window v = case vGpuRun v of
+  Nothing -> pure (v, Nothing)
+  Just gp -> case (gpCurrent gp, gpScales gp) of
+    (Nothing, []) -> pure (v {vGpuRun = Nothing}, Nothing)
+    (Nothing, s : rest) -> do
+      let (w, h) = gpSize gp
+          pw = max 1 ((w + s - 1) `div` s)
+          ph = max 1 ((h + s - 1) `div` s)
+          job = gpJob gp
+      (gs, run) <- startSlice window (vGpu v) (sjParms job) (sjStars job) (gpPlane gp) pw ph
+      pure (v {vGpu = gs, vGpuRun = Just gp {gpScales = rest, gpCurrent = Just (s, run)}}, Nothing)
+    (Just (s, run), rest) -> do
+      r <- stepSlice window (vGpu v) run 0.012
+      case r of
+        Left run' -> pure (v {vGpuRun = Just gp {gpCurrent = Just (s, run')}}, Nothing)
+        Right (iters, basins) -> do
+          let (w, h) = gpSize gp
+              pw = max 1 ((w + s - 1) `div` s)
+              ph = max 1 ((h + s - 1) `div` s)
+          pixels <- evaluate (colourise (gpJob gp) (gpColouring gp) iters basins)
+          pure
+            ( v {vGpuRun = if null rest then Nothing else Just gp {gpCurrent = Nothing}}
+            , Just (Pass (gpRun gp) pw ph (gpPlane gp) (null rest) pixels)
+            )
 
 hud :: View -> (Float, Float) -> IO ()
 hud v (_, sh) = do
@@ -275,6 +345,10 @@ hud v (_, sh) = do
             (if vBusy v then ", refining..." else "" :: String)
         )
         14 12 16 (rgb 220 220 220)
-      text ("Coloured by " ++ colour) 14 34 14 dim
+      text
+        ( "Coloured by " ++ colour
+            ++ if vOnGpu v then ", computed on the graphics card" else ", computed on the CPU (double precision)"
+        )
+        14 34 14 dim
     _ -> pure ()
   text "Wheel: zoom at the mouse.  Left-drag: pan.  = / -: zoom in / out.  R: back to the slice sent.  M: colouring." 14 (sh - 24) 14 dim
