@@ -9,7 +9,7 @@ description:
   gravity, one Euler step at a time; how long each takes to escape, and
   which star it passes closest to, form a fractal field over 3D space.
 
-  The library (@MGS.*@) is the pure compute core: vectors, gravity, the
+  The library (the MGS modules) is the pure compute core: vectors, gravity, the
   Euler step, fractional escape times, closest-star basins, the field
   grid with Gaussian smoothing, and iso-surfaces by marching tetrahedra.
 
