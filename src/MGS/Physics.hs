@@ -20,7 +20,9 @@ module MGS.Physics
   ) where
 
 import Control.DeepSeq (NFData (..))
-import Data.List (foldl')
+-- qualified: foldl' is in the Prelude from GHC 9.10, which makes an
+-- unqualified import of it redundant there
+import qualified Data.List as List
 
 import MGS.Vec
 
@@ -87,7 +89,7 @@ acceleration g p (Star m sp)
 {-# INLINE acceleration #-}
 
 totalAcceleration :: Double -> [Star] -> V3 -> V3
-totalAcceleration g stars p = foldl' (\a s -> a ^+^ acceleration g p s) zeroV stars
+totalAcceleration g stars p = List.foldl' (\a s -> a ^+^ acceleration g p s) zeroV stars
 {-# INLINE totalAcceleration #-}
 
 -- | Centre of the stars weighted by the size of each mass (origin if
@@ -98,7 +100,7 @@ totalAcceleration g stars p = foldl' (\a s -> a ^+^ acceleration g p s) zeroV st
 centerOfMass :: [Star] -> V3
 centerOfMass stars
   | total == 0 = zeroV
-  | otherwise = foldl' (\acc (Star m p) -> acc ^+^ (abs m *^ p)) zeroV stars ^/ total
+  | otherwise = List.foldl' (\acc (Star m p) -> acc ^+^ (abs m *^ p)) zeroV stars ^/ total
   where
     total = sum (map (abs . starMass) stars)
 
@@ -153,7 +155,7 @@ escapeAndClosest fp stars com pv0 = go 0 Nothing (closer (-1, 1 / 0) pv0) pv0
     er = escapeRadius fp
     -- the nearest star so far, as (index, distance)
     closer :: (Int, Double) -> PosVel -> (Int, Double)
-    closer best pv = foldl' pick best (zip [0 ..] stars)
+    closer best pv = List.foldl' pick best (zip [0 ..] stars)
       where
         pick b@(_, bd) (ix, Star _ sp) =
           let sd = norm (pvPos pv ^-^ sp) in if sd < bd then (ix, sd) else b
