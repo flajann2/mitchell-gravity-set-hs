@@ -95,15 +95,19 @@ uninstall: ## Remove the installed mgs
 # Links in .github/README.md resolve from .github/, so relative links to
 # files in the repo (docs/x.png) are made root-relative (/docs/x.png).
 # In README.org, write them relative: [[file:docs/images/x.png]].
+README_GEN = pandoc $(README_ORG) -f org -t gfm --wrap=none | \
+  sed -E 's\#\]\((\./)?(docs|packaging|app|src|test)/\#](/\2/\#g'
+
 $(README_MD): $(README_ORG)
 	@mkdir -p $(dir $@)
-	pandoc $(README_ORG) -f org -t gfm --wrap=none | \
-	  sed -E 's#\]\((\./)?(docs|packaging|app|src|test)/#](/\2/#g' > $@
+	$(README_GEN) > $@
 
 readme: $(README_MD) ## Export README.org to .github/README.md
 
-readme-check: ## Fail if .github/README.md is older than README.org
-	@test $(README_MD) -nt $(README_ORG) || \
+readme-check: ## Fail if .github/README.md doesn't match README.org
+	@# compares contents, not timestamps: checkouts (jj new, git checkout)
+	@# rewrite both files with arbitrary relative times
+	@$(README_GEN) | cmp -s - $(README_MD) || \
 	  { echo "$(README_MD) is out of date; run 'make readme' and commit."; exit 1; }
 
 # ------------------------------------------------------------- release -------
