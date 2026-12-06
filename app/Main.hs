@@ -47,6 +47,7 @@ data App = App
   , appSmoothing :: !Double
   , appMode :: !RenderMode
   , appColouring :: !Colouring
+  , appGpu :: !Bool
   , appRenderer :: Maybe Handle
   -- ^ pipe to the surface window, while it is open
   , appSent :: Maybe RenderJob
@@ -62,7 +63,7 @@ main = do
   where
     initial _ = do
       r <- spawnRenderer
-      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume ByStar r Nothing)
+      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume ByStar True r Nothing)
 
 -- | Start the surface window as a child process, with a pipe to it.
 spawnRenderer :: IO (Maybe Handle)
@@ -106,6 +107,7 @@ sendJob app = case appRenderer app of
         (appSmoothing app)
         (appMode app)
         (appColouring app)
+        (appGpu app)
 
 step :: App -> IO App
 step app0 = do
@@ -257,13 +259,14 @@ panel x0 app = do
 -- surface window if it was closed.
 mgsGroup :: Float -> Float -> Float -> App -> IO App
 mgsGroup x y w app = do
-  -- two switches side by side: Volume <-> Surfaces, and (volume
-  -- colouring) closest star <-> escape time
-  let bw = (w - 25) / 2
+  -- three switches side by side: Volume <-> Surfaces, (volume
+  -- colouring) closest star <-> escape time, and GPU <-> CPU
+  let bw = (w - 30) / 3
   modePressed <- button (x + 10) y bw 24 (show (appMode app))
   colPressed <-
     button (x + 15 + bw) y bw 24 $
-      if appColouring app == ByStar then "Colour: star" else "Colour: escape"
+      if appColouring app == ByStar then "By star" else "By escape"
+  gpuPressed <- button (x + 20 + 2 * bw) y bw 24 (if appGpu app then "GPU" else "CPU")
   let mode = if modePressed then (if appMode app == Volume then Surfaces else Volume) else appMode app
       colouring =
         if colPressed
@@ -288,6 +291,7 @@ mgsGroup x y w app = do
       , appSmoothing = sm
       , appMode = mode
       , appColouring = colouring
+      , appGpu = if gpuPressed then not (appGpu app) else appGpu app
       , appRenderer = r
       , appSent = if pressed && not open then Nothing else appSent app
       }

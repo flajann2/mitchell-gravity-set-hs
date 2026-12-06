@@ -34,6 +34,8 @@ data RenderJob = RenderJob
   -- ^ Gaussian blur of the field, in cells of the final grid
   , jobMode :: RenderMode
   , jobColouring :: Colouring
+  , jobGpu :: Bool
+  -- ^ compute the field on the graphics card (when it can)
   }
   deriving (Eq, Show, Read)
 
@@ -53,9 +55,9 @@ maxSmoothing = 3
 
 minDetail, maxDetail, maxSurfaces :: Int
 minDetail = 16
--- 256 per side is 16.7 million cells: expect seconds to minutes per
--- pass at high iteration limits, and a lot of triangles
-maxDetail = 256
+-- 512 per side is 134 million cells: the GPU makes that a matter of
+-- seconds, but memory runs to gigabytes (see the README)
+maxDetail = 512
 maxSurfaces = 8
 
 -- | Escape-iteration levels for @k@ nested surfaces, outermost first.
@@ -75,7 +77,7 @@ isoLevels fp k
 -- | The grid resolutions to compute in turn: quick coarse passes so the
 -- window answers at once, then sharper ones up to the requested detail.
 refinements :: Int -> [Int]
-refinements detail = takeWhile (< d) [16, 24, 32, 48, 64, 96, 128, 192] ++ [d]
+refinements detail = takeWhile (< d) [16, 24, 32, 48, 64, 96, 128, 192, 256, 384] ++ [d]
   where
     d = max minDetail (min maxDetail detail)
 

@@ -116,9 +116,9 @@ main = hspec $ do
     it "refines coarse to fine, ending at the requested detail" $ do
       refinements 64 `shouldBe` [16, 24, 32, 48, 64]
       refinements 20 `shouldBe` [16, 20]
-      refinements 1000 `shouldBe` [16, 24, 32, 48, 64, 96, 128, 192, maxDetail]
+      refinements 1000 `shouldBe` [16, 24, 32, 48, 64, 96, 128, 192, 256, 384, maxDetail]
     it "round-trips a job through its wire format" $ do
-      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48 1.25 Volume ByStar
+      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48 1.25 Volume ByStar True
       decodeJob (encodeJob job) `shouldBe` Just job
     it "rejects garbage on the wire" $
       decodeJob "not a job" `shouldBe` Nothing

@@ -25,6 +25,8 @@ import Control.Concurrent
   , newEmptyMVar
   , putMVar
   , threadDelay
+  , takeMVar
+  , tryPutMVar
   , tryTakeMVar
   )
 import Control.DeepSeq (force)
@@ -45,6 +47,7 @@ import System.Posix.Process (exitImmediately, getParentProcessID)
 import Text.Printf (printf)
 
 import Gfx
+import GpuField
 import MGS.Config
 import MGS.Field
 import MGS.March
@@ -115,6 +118,9 @@ data Shared = Shared
   -- ^ the worker blocks here until the GL thread takes each surface
   -- (or each slice stack, in volume mode)
   , fieldCache :: FieldCache
+  , gpuRequests :: MVar FieldRequest
+  -- ^ fields the worker wants computed on the graphics card; the GL
+  -- thread takes them one at a time (see 'GpuField')
   }
 
 data View = View
@@ -130,20 +136,24 @@ data View = View
   , vStaging :: Maybe Staging
   , vVolume :: Maybe Slices
   , vVolStaging :: Maybe VolStaging
+  , vGpu :: GpuField
+  , vRun :: Maybe GpuRun
+  -- ^ a field being computed on the graphics card
   }
 
 surfaceMain :: IO ()
 surfaceMain = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> newIORef []
+  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> newIORef [] <*> newEmptyMVar
   void (forkIO (reader st))
   void (forkIO (watchdog st))
   runWindow 1100 850 "Mitchell Gravity Set" (initial st) (stepView st)
   where
     initial _ _ = do
       mat <- loadSurfaceMaterial
+      gpu <- loadGpuField
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -181,14 +191,14 @@ watchdog st = do
 -- over as soon as it is packed and waiting for the GL thread to take it
 -- before packing the next. A stale worker still winding down may hand
 -- over a surface or two; the GL thread drops them by job number.
-worker :: MVar Handoff -> FieldCache -> Int -> RenderJob -> IO ()
-worker out cache jid job = do
+worker :: MVar Handoff -> FieldCache -> MVar FieldRequest -> Bool -> Int -> RenderJob -> IO ()
+worker out cache gpuQ useGpu jid job = do
   -- with the final field cached (only the surfaces changed, say) the
   -- coarse passes would just be thrown away: go straight to it
   final <- lookup (cacheKey job finalDetail) <$> readIORef cache
   let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
-    raw <- cachedField cache job d (d == finalDetail)
+    raw <- cachedField cache (computeField gpuQ useGpu jid job) job d (d == finalDetail)
     -- the blur is given in cells of the final grid; scale it to this
     -- pass's grid so every pass is blurred by the same distance
     let sigma = jobSmoothing job * fromIntegral d / fromIntegral finalDetail
@@ -217,19 +227,31 @@ cacheKey job d = (jobStars job, jobParms job, d)
 
 -- | The field for a job at grid size d, from the cache if we have it.
 -- The cache only keeps fields for the newest stars and parameters.
-cachedField :: FieldCache -> RenderJob -> Int -> Bool -> IO Field
-cachedField cache job d keep = do
+cachedField :: FieldCache -> (Int -> IO Field) -> RenderJob -> Int -> Bool -> IO Field
+cachedField cache compute job d keep = do
   let key = cacheKey job d
   hit <- lookup key <$> readIORef cache
   case hit of
     Just f -> pure f
     Nothing -> do
-      -- WHNF of a Field forces its strict, unboxed iteration vector
-      f <- evaluate (renderField (jobParms job) (jobStars job) (fieldBox job) d)
+      f <- compute d
       -- replace the cache outright (a one-element list, so nothing old
       -- can linger in an unevaluated tail)
       when keep $ atomicWriteIORef cache [(key, f)]
       pure f
+
+-- | Compute a field at grid size d: on the graphics card when asked
+-- for and available (by asking the GL thread and waiting for its
+-- answer), otherwise here on the CPU.
+computeField :: MVar FieldRequest -> Bool -> Int -> RenderJob -> Int -> IO Field
+computeField gpuQ useGpu jid job d
+  | useGpu && jobGpu job = do
+      reply <- newEmptyMVar
+      putMVar gpuQ (FieldRequest jid (jobParms job) (jobStars job) (fieldBox job) d reply)
+      takeMVar reply
+  | otherwise =
+      -- WHNF of a Field forces its strict, unboxed vectors
+      evaluate (renderField (jobParms job) (jobStars job) (fieldBox job) d)
 
 -- | Where to compute the field: a cube around the centre of mass that
 -- reaches just past the escape radius on every side. Everything outside
@@ -403,7 +425,7 @@ shade c n = scale (realToFrac lit) c
     lit = min 1.3 (0.22 + 0.75 * abs (dot n key) + 0.25 * abs (dot n fill))
 
 stepView :: Shared -> Window -> View -> IO View
-stepView st _window v0 = do
+stepView st window v0 = do
   closed <- readIORef (inputClosed st)
   when closed exitSuccess
   cam <- updateOrbit (vCam v0)
@@ -416,17 +438,20 @@ stepView st _window v0 = do
           -- killThread waits until the target takes the exception; do
           -- that waiting on another thread so drawing never stalls
           mapM_ (void . forkIO . killThread) (vWorker v0)
-          tid <- forkIO (worker (handoff st) (fieldCache st) jid job)
+          tid <- forkIO (worker (handoff st) (fieldCache st) (gpuRequests st) (gpuAvailable (vGpu v0)) jid job)
           pure v0 {vJobId = jid, vJob = Just job, vWorker = Just tid, vBusy = True}
     _ -> pure v0
 
   -- the next surface from the worker: upload it, and once its pass is
   -- complete, swap the whole pass onto the screen
+  -- graphics-card field work for the worker, a slice budget per frame
+  v1g <- serveGpu st window v1
+
   chunk <- tryTakeMVar (handoff st)
   v2 <- case chunk of
-    Nothing -> pure v1
-    Just (HSurface c) -> receive v1 c
-    Just (HVolume c) -> receiveVolume v1 c
+    Nothing -> pure v1g
+    Just (HSurface c) -> receive v1g c
+    Just (HVolume c) -> receiveVolume v1g c
 
   let v3' = v2 {vCam = cam}
   frame background $ do
@@ -434,6 +459,29 @@ stepView st _window v0 = do
     scene3D cam (drawView v3')
     hud v3'
   pure v3'
+
+-- | Advance graphics-card field work: start on the worker's request if
+-- idle (dropping requests from a superseded job), or compute more
+-- slices of the current one, within about 12 ms a frame. A finished
+-- field goes back to the waiting worker.
+serveGpu :: Shared -> Window -> View -> IO View
+serveGpu st window v = case vRun v of
+  Nothing -> do
+    req <- tryTakeMVar (gpuRequests st)
+    case req of
+      Just r | frJob r == vJobId v -> do
+        (gpu, run) <- startRun window (vGpu v) r
+        pure v {vGpu = gpu, vRun = Just run}
+      _ -> pure v
+  Just run
+    | frJob (runRequest run) /= vJobId v -> pure v {vRun = Nothing}
+    | otherwise -> do
+        step <- stepRun window (vGpu v) run 0.012
+        case step of
+          Left run' -> pure v {vRun = Just run'}
+          Right field -> do
+            _ <- tryPutMVar (frReply (runRequest run)) field
+            pure v {vRun = Nothing}
 
 -- | Take one surface from the worker. Surfaces of a stale job are
 -- dropped; a surface of a new pass starts a fresh staging area (freeing
