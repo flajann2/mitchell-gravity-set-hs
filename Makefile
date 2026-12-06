@@ -6,7 +6,10 @@
 #   make run              # Build and run (both windows)
 #   make test             # Run the test suite
 #   make install          # Install mgs to ~/.local/bin
+#   make install-hackage  # Install the released mgs from Hackage
 #   make readme           # Export README.org -> .github/README.md
+#   make upload-candidate # Hackage candidate (check it on the web, then:)
+#   make publish          # Publish the release on Hackage
 #   make release          # Check, tag, push tag, publish to the AUR
 #   make aur-test         # Build the AUR package in a scratch copy
 #   make clean
@@ -28,6 +31,7 @@ CABAL_FILE    := $(PKG_NAME).cabal
 VERSION := $(shell grep -m1 '^version:' $(CABAL_FILE) | cut -d: -f2 | tr -d ' \t')
 TAG     := v$(VERSION)
 TARBALL := dist/$(PKG_NAME)-$(VERSION).tar.gz
+SDIST   := dist-newstyle/sdist/$(PKG_NAME)-$(VERSION).tar.gz
 
 GITHUB_REMOTE ?= github
 AUR_ROOT      ?= /development/aur
@@ -48,8 +52,9 @@ INSTALL_FLAGS := --installdir=$(INSTALL_DIR) \
                  --overwrite-policy=always
 
 .DEFAULT_GOAL := build
-.PHONY: help version deps build run run-gpu test check install uninstall \
+.PHONY: help version deps build run run-gpu test check install install-hackage uninstall \
         readme readme-check dist tag tag-push \
+        changelog sdist upload-candidate publish docs-candidate docs-publish \
         aur-prepare aur-check aur-test aur-publish release \
         clean clean-aur distclean
 
@@ -85,6 +90,15 @@ install: ## Install mgs to ~/.local/bin (or INSTALL_DIR=...)
 	@mkdir -p $(INSTALL_DIR)
 	cabal install exe:$(EXE_NAME) $(INSTALL_FLAGS)
 	@echo "Installed $(INSTALL_DIR)/$(EXE_NAME)"
+
+# Built outside this tree (from /tmp) so cabal fetches the release from
+# Hackage, not the local package; the allow-newer is for GHC 9.14+.
+install-hackage: ## Install the released mgs from Hackage to ~/.local/bin
+	@mkdir -p $(INSTALL_DIR)
+	cabal update
+	cd /tmp && cabal install $(PKG_NAME) $(INSTALL_FLAGS) \
+	  --allow-newer=h-raylib:template-haskell
+	@echo "Installed $(INSTALL_DIR)/$(EXE_NAME) from Hackage"
 
 uninstall: ## Remove the installed mgs
 	rm -f $(INSTALL_DIR)/$(EXE_NAME)
@@ -125,6 +139,36 @@ tag: ## Tag the last commit as v<version>
 
 tag-push: ## Push the tag to GitHub
 	git push $(GITHUB_REMOTE) $(TAG)
+
+# ------------------------------------------------------------- Hackage -------
+# Hackage shows a Markdown changelog, not an .org one.
+
+changelog: ## Convert ChangeLog.org to CHANGELOG.md (for Hackage)
+	pandoc ChangeLog.org -f org -t gfm --wrap=none -o CHANGELOG.md
+
+sdist: changelog readme ## cabal check, then the Hackage source tarball
+	cabal check
+	cabal sdist
+	@echo "Created $(SDIST)"
+
+upload-candidate: sdist ## Upload as a Hackage candidate (not public)
+	cabal upload $(SDIST)
+	@echo "Check https://hackage.haskell.org/package/$(PKG_NAME)-$(VERSION)/candidate"
+
+publish: sdist ## Publish the release on Hackage (permanent; asks first)
+	@printf "Publish $(PKG_NAME) $(VERSION) on Hackage? This can't be undone. [y/N] "; \
+	  read ans; [ "$$ans" = "y" ] || { echo "Aborted."; exit 1; }
+	cabal upload --publish $(SDIST)
+
+# Hackage's builders may not build the docs (h-raylib needs X11 and GL
+# headers), so the docs can be built here and uploaded.
+docs-candidate: ## Build Haddock docs and upload them to the candidate
+	cabal haddock lib:$(PKG_NAME) --haddock-for-hackage
+	cabal upload -d dist-newstyle/$(PKG_NAME)-$(VERSION)-docs.tar.gz
+
+docs-publish: ## Build Haddock docs and upload them to the published release
+	cabal haddock lib:$(PKG_NAME) --haddock-for-hackage
+	cabal upload -d --publish dist-newstyle/$(PKG_NAME)-$(VERSION)-docs.tar.gz
 
 # ----------------------------------------------------------------- AUR -------
 

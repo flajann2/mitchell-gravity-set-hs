@@ -92,6 +92,22 @@
    The terminal shows raylib's =INFO: GL: Renderer:= line at start-up,
    naming the card in use.
 
+   On any Linux, from [[https://hackage.haskell.org/package/mitchell-gravity-set][Hackage]], with GHC and cabal-install and the X11
+   and OpenGL development libraries (listed under Building from source):
+   #+begin_src fish
+   cabal update
+   cabal install mitchell-gravity-set
+   #+end_src
+   This puts =mgs= in =~/.cabal/bin= (or =~/.local/bin=, depending on
+   your cabal setup); make sure that is on your =PATH=. h-raylib caps
+   template-haskell below the version GHC 9.14 ships with, so on GHC
+   9.14 or later add =--allow-newer=h-raylib:template-haskell=. From a
+   clone of this repository, =make install-hackage= does all this.
+
+   The library alone (the pure compute core, the =MGS.*= modules) can
+   be used from your own Haskell code: add =mitchell-gravity-set= to your
+   =build-depends=.
+
 ** Building from source
    GHC 9.4 or later and cabal-install. h-raylib bundles raylib and
    raygui, but needs the X11 and OpenGL development libraries. On Arch:
