@@ -2,7 +2,7 @@
 
 ## What does this do?
 
-<span class="spurious-link" target="docs/images/mgs-01.png">*docs/images/mgs-01.png*</span> <span class="spurious-link" target="docs/images/mgs-02.png">*docs/images/mgs-02.png*</span> <span class="spurious-link" target="docs/images/mgs-03.png">*docs/images/mgs-03.png*</span>
+![](file:///docs/images/mgs-01.png) ![](file:///docs/images/mgs-02.png) ![](file:///docs/images/mgs-03.png)
 
 ## Introduction
 
