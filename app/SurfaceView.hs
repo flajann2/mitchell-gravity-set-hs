@@ -161,6 +161,12 @@ data View = View
   -- ^ the escape-time colour ramp in use
   , vEdit :: Maybe RampEdit
   -- ^ the colour dialogue, while open
+  , vFrameT :: !Double
+  -- ^ when the last frame started (seconds, monotonic)
+  , vFrameMs :: !Double
+  -- ^ frame time, smoothed, for the status line
+  , vRedrew :: !Bool
+  -- ^ was the volume re-added this frame?
   , vSeenJob :: !Int
   -- ^ the newest job from the config window that we have started on
   , vRuns :: !Int
@@ -204,6 +210,9 @@ surfaceMain = do
           , vAccumKey = Nothing
           , vRamp = stops
           , vEdit = Nothing
+          , vFrameT = 0
+          , vFrameMs = 0
+          , vRedrew = False
           , vSeenJob = 0
           , vRuns = 0
           }
@@ -490,7 +499,15 @@ shade c n = scale (realToFrac lit) c
     lit = min 1.3 (0.22 + 0.75 * abs (dot n key) + 0.25 * abs (dot n fill))
 
 stepView :: Shared -> Window -> View -> IO View
-stepView st window v0 = do
+stepView st window v00 = do
+  -- frame timing for the status line
+  now <- getMonotonicTime
+  let dtMs = (now - vFrameT v00) * 1000
+      v0 =
+        v00
+          { vFrameT = now
+          , vFrameMs = if vFrameT v00 == 0 || dtMs > 5000 then 0 else 0.9 * vFrameMs v00 + 0.1 * dtMs
+          }
   closed <- readIORef (inputClosed st)
   when closed exitSuccess
   cam <- updateOrbit (vCam v0)
@@ -531,7 +548,14 @@ stepView st window v0 = do
         accumulate a cam (drawVolume dragNow (camPos cam) vol)
       pure (Just k)
     _ -> pure Nothing
-  let v3' = v2 {vCam = cam, vDragging = dragNow, vAccum = acc, vAccumKey = key}
+  let v3' =
+        v2
+          { vCam = cam
+          , vDragging = dragNow
+          , vAccum = acc
+          , vAccumKey = key
+          , vRedrew = key /= vAccumKey v2
+          }
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
   cubeKey <- cubeKeyPressed
@@ -757,3 +781,15 @@ hud v = do
                 if vBusy v then printf ", refining to %d..." (jobDetail job) else ("" :: String)
   text status 14 12 18 textColour
   text "Right-drag to orbit, wheel to zoom. Controls are in the config window." 14 36 14 (rgb 150 150 170)
+  -- where the frame time goes, to track down sluggishness
+  let yesNo b = if b then "yes" else "no" :: String
+      perf =
+        printf
+          "frame %.1f ms (%.0f fps)   volume redrawn: %s   GPU field: %s   uploading: %s   accum buffer: %s"
+          (vFrameMs v)
+          (if vFrameMs v > 0 then 1000 / vFrameMs v else 0 :: Double)
+          (yesNo (vRedrew v))
+          (yesNo (isJust (vRun v)))
+          (yesNo (uploading v))
+          (yesNo (isJust (vAccum v)))
+  text perf 14 56 14 (rgb 150 150 170)

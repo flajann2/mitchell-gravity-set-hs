@@ -49,7 +49,7 @@ executable mgs
     GpuField
     Palette
     SurfaceView
-  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N -A16m -F1.25 -C0.005"
+  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N -A16m -F1.25 -C0.005 -I0"
   build-depends:
     , base
     , deepseq
