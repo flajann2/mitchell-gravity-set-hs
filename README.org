@@ -139,6 +139,24 @@
    in the environment where it was ported, so expect the odd fix on the
    first =cabal build=. All h-raylib calls are confined to =app/Gfx.hs=.
 
+** Installing
+   On Arch Linux, from the AUR:
+   #+begin_src fish
+   aura -A mitchell-gravity-set
+   #+end_src
+   Then run =mgs=. It opens two windows: the config window and the MGS
+   window. On a hybrid-graphics laptop, run it on the discrete GPU with
+   =prime-run mgs=.
+
+   From source (GHC and cabal-install):
+   #+begin_src fish
+   make          # build
+   make run      # build and run
+   make test     # tests
+   make install  # to ~/.local/bin
+   #+end_src
+   =make help= lists the rest, including the release and AUR targets.
+
 ** Acknowledgements
    Thanks to Jason Rampe of Australia, author of
    [[https://softology.pro/voc.htm][Visions of Chaos]], who added 2D and

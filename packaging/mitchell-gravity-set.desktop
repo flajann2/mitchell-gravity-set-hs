@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mitchell Gravity Set
+GenericName=Gravity fractal explorer
+Comment=Explore the Mitchell Gravity Set, a 3D fractal of Newtonian gravity
+Exec=mgs
+Terminal=false
+Categories=Science;Math;Physics;Graphics;Education;
+Keywords=fractal;gravity;physics;3D;visualization;
