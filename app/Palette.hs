@@ -13,10 +13,15 @@ module Palette
   , negStarTint
   , massColour
   , basinColour
+  , defaultEscapeRamp
+  , showRamp
+  , readRamp
+  , maxRampStops
   , clamp01
   ) where
 
 import Control.DeepSeq (NFData (..))
+import Text.Read (readMaybe)
 
 data RGB = RGB !Float !Float !Float
   deriving (Eq, Show)
@@ -115,3 +120,31 @@ hsv h s v = case sector `mod` 6 of
     p = v * (1 - s)
     q = v * (1 - s * f)
     t = v * (1 - s * (1 - f))
+
+-- | The escape-time ramp as it starts out: quick escapes (outermost) to
+-- none (the set), deep blue, violet, teal, green, amber, gold-white.
+-- Editable in the MGS window's colour dialogue.
+defaultEscapeRamp :: [RGB]
+defaultEscapeRamp =
+  [ RGB 0.15 0.20 0.85
+  , RGB 0.50 0.25 0.90
+  , RGB 0.10 0.70 0.80
+  , RGB 0.25 0.85 0.40
+  , RGB 1.00 0.65 0.15
+  , RGB 1.00 0.92 0.70
+  ]
+
+maxRampStops :: Int
+maxRampStops = 10
+
+-- | A ramp as one line of text, for the palette file.
+showRamp :: [RGB] -> String
+showRamp cs = show [(r, g, b) | RGB r g b <- cs]
+
+-- | Read 'showRamp' output back; Nothing unless it is 2 to
+-- 'maxRampStops' colours.
+readRamp :: String -> Maybe [RGB]
+readRamp s = do
+  ts <- readMaybe s :: Maybe [(Float, Float, Float)]
+  let cs = [RGB (clamp01 r) (clamp01 g) (clamp01 b) | (r, g, b) <- ts]
+  if length cs >= 2 && length cs <= maxRampStops then Just cs else Nothing

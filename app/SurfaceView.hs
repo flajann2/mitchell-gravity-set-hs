@@ -30,7 +30,7 @@ import Control.Concurrent
   , tryTakeMVar
   )
 import Control.DeepSeq (force)
-import Control.Exception (IOException, catch, evaluate)
+import Control.Exception (IOException, catch, evaluate, try)
 import Control.Parallel.Strategies (parList, rseq, withStrategy)
 import Control.Monad (forM_, void, when)
 import Data.IORef
@@ -42,7 +42,9 @@ import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
 import GHC.Clock (getMonotonicTime)
 import GHC.Float (castFloatToWord32)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getXdgDirectory)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
+import System.FilePath (takeDirectory, (</>))
 import System.IO (hIsEOF, stdin)
 import System.Posix.Process (exitImmediately, getParentProcessID)
 import Text.Printf (printf)
@@ -151,6 +153,16 @@ data View = View
   -- ^ is the camera being dragged this frame?
   , vAccum :: Maybe Accum
   -- ^ where volume slices are added up before going on screen
+  , vRamp :: [RGB]
+  -- ^ the escape-time colour ramp in use
+  , vEdit :: Maybe RampEdit
+  -- ^ the colour dialogue, while open
+  , vSeenJob :: !Int
+  -- ^ the newest job from the config window that we have started on
+  , vRuns :: !Int
+  -- ^ workers started so far; each gets the next number as its run id
+  -- ('vJobId'), so a re-render of the same job (new colours) is told
+  -- apart from the run before it
   }
 
 surfaceMain :: IO ()
@@ -163,9 +175,56 @@ surfaceMain = do
     initial _ _ = do
       mat <- loadSurfaceMaterial
       gpu <- loadGpuField
-      -- further back than the star view: the surfaces reach out to the
-      -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True True False Nothing)
+      stops <- loadRamp
+      pure
+        View
+          { -- further back than the star view: the set reaches out to
+            -- the escape radius (210 across at the default 200)
+            vCam = defaultOrbit {orbitDist = 650}
+          , vMat = mat
+          , vJobId = 0
+          , vJob = Nothing
+          , vWorker = Nothing
+          , vSurfaces = []
+          , vShown = Nothing
+          , vBusy = False
+          , vStaging = Nothing
+          , vVolume = Nothing
+          , vVolStaging = Nothing
+          , vGpu = gpu
+          , vRun = Nothing
+          , vShowCube = True
+          , vShowStars = True
+          , vDragging = False
+          , vAccum = Nothing
+          , vRamp = stops
+          , vEdit = Nothing
+          , vSeenJob = 0
+          , vRuns = 0
+          }
+
+-- | Where the edited escape ramp is kept between runs.
+rampFile :: IO FilePath
+rampFile = do
+  dir <- getXdgDirectory XdgConfig "mitchell-gravity-set"
+  pure (dir </> "escape-ramp.txt")
+
+-- | The saved ramp, or the default if there is none (or it won't read).
+loadRamp :: IO [RGB]
+loadRamp = do
+  path <- rampFile
+  saved <- try (readFile path) :: IO (Either IOException String)
+  pure $ case saved of
+    Right txt | Just cs <- readRamp (takeWhile (/= '\n') txt) -> cs
+    _ -> defaultEscapeRamp
+
+saveRamp :: [RGB] -> IO ()
+saveRamp cs = do
+  path <- rampFile
+  r <- try (createDirectoryIfMissing True (takeDirectory path) >> writeFile path (showRamp cs ++ "\n"))
+  case r of
+    Left (e :: IOException) -> putStrLn ("MGS: could not save the colour ramp: " ++ show e)
+    Right () -> pure ()
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -203,8 +262,8 @@ watchdog st = do
 -- over as soon as it is packed and waiting for the GL thread to take it
 -- before packing the next. A stale worker still winding down may hand
 -- over a surface or two; the GL thread drops them by job number.
-worker :: MVar Handoff -> FieldCache -> MVar FieldRequest -> Bool -> Int -> RenderJob -> IO ()
-worker out cache gpuQ useGpu jid job = do
+worker :: MVar Handoff -> FieldCache -> MVar FieldRequest -> Bool -> [RGB] -> Int -> RenderJob -> IO ()
+worker out cache gpuQ useGpu stops jid job = do
   -- with the final field cached (only the surfaces changed, say) the
   -- coarse passes would just be thrown away: go straight to it
   final <- lookup (cacheKey job finalDetail) <$> readIORef cache
@@ -221,13 +280,13 @@ worker out cache gpuQ useGpu jid job = do
         -- each surface is built on demand from its index, so nothing
         -- holds on to one after it is handed over (a shared list of
         -- surfaces would keep every packed one alive until the pass ends)
-        let (count, surfaceAt) = computeLayers job field
+        let (count, surfaceAt) = computeLayers stops job field
         forM_ [0 .. count - 1] $ \si -> do
           let (solid, lazyPieces) = surfaceAt si
           pieces <- evaluate (force lazyPieces)
           putMVar out (HSurface (Chunk jid d lastPass si count solid pieces))
       Volume -> do
-        voxels <- evaluate (volumeVoxels job field)
+        voxels <- evaluate (volumeVoxels stops job field)
         forM_ [2, 0, 1] $ \axis -> do
           pixels <- evaluate (volumeStack axis d voxels)
           putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) pixels))
@@ -284,8 +343,8 @@ fieldBox job = Bounds (com ^-^ V3 h h h) (com ^+^ V3 h h h)
 --
 -- Returns how many surfaces there are and a function from index (0 =
 -- innermost) to that surface, so each is computed only when asked for.
-computeLayers :: RenderJob -> Field -> (Int, Int -> (Bool, [VS.Vector Word32]))
-computeLayers job field = (k, \si -> layer (k - 1 - si) (levels !! (k - 1 - si)))
+computeLayers :: [RGB] -> RenderJob -> Field -> (Int, Int -> (Bool, [VS.Vector Word32]))
+computeLayers stops job field = (k, \si -> layer (k - 1 - si) (levels !! (k - 1 - si)))
   where
     fp = jobParms job
     levels = isoLevels fp (max 1 (min maxSurfaces (jobSurfaces job)))
@@ -294,7 +353,7 @@ computeLayers job field = (k, \si -> layer (k - 1 - si) (levels !! (k - 1 - si))
     layer i lvl =
       let t = if k == 1 then 1 else fromIntegral i / fromIntegral (k - 1)
           inner = i == k - 1
-          base = shellColour t
+          base = ramp stops t
           alpha = byte (if inner then 1 else 0.10 + 0.30 * t)
        in (inner, isoSurfacePieces (encode base alpha) field lvl)
     -- each vertex: x, y, z as float bits, then r g b a in one word
@@ -317,9 +376,9 @@ wordsPerTri = 3 * wordsPerVertex
 -- pixel's brightness is the sum of the glow along its line of sight.
 -- Points near the escape radius are left dark: the jump there is the
 -- edge of the computed region, not part of the set.
-volumeVoxels :: RenderJob -> Field -> VS.Vector Word32
-volumeVoxels job f = case jobColouring job of
-  ByEscape -> volumeByEscape job f
+volumeVoxels :: [RGB] -> RenderJob -> Field -> VS.Vector Word32
+volumeVoxels stops job f = case jobColouring job of
+  ByEscape -> volumeByEscape stops job f
   ByStar -> volumeByStar job f
 
 -- | Volume colouring by basin, after Jason Rampe: each point coloured
@@ -361,8 +420,8 @@ volumeByStar job f =
 -- structure shows as glowing sheets you can see through, with a faint
 -- haze inside the set. The colour runs from blue for quick escapes to
 -- gold-white for none.
-volumeByEscape :: RenderJob -> Field -> VS.Vector Word32
-volumeByEscape job f =
+volumeByEscape :: [RGB] -> RenderJob -> Field -> VS.Vector Word32
+volumeByEscape stops job f =
   VS.concat (withStrategy (parList rseq) [VS.generate (n * n) (voxel k) | k <- [0 .. n - 1]])
   where
     fp = jobParms job
@@ -392,7 +451,7 @@ volumeByEscape job f =
           glowAmt = if inside then (0.02 * edge ** 1.5 + 0.0005 * t * t) * perSlice else 0
           -- t squared spreads the colours: on a log scale most of the
           -- escaping region sits high, and would all come out gold
-          RGB r gg b = shellColour (t * t)
+          RGB r gg b = ramp stops (t * t)
        in packRGBA (byte r) (byte gg) (byte b) (byte glowAmt)
 
 -- | One axis's stack of slices from the voxels: for axis 2 (z) the
@@ -415,19 +474,6 @@ packRGBA r g b a = r .|. (g `shiftL` 8) .|. (b `shiftL` 16) .|. (a `shiftL` 24)
 byte :: Float -> Word32
 byte x = fromIntegral (round (255 * clamp01 x) :: Int)
 
--- | Outermost to innermost: deep blue, violet, teal, green, amber, and
--- a hot gold-white for the set.
-shellColour :: Float -> RGB
-shellColour =
-  ramp
-    [ RGB 0.15 0.20 0.85
-    , RGB 0.50 0.25 0.90
-    , RGB 0.10 0.70 0.80
-    , RGB 0.25 0.85 0.40
-    , RGB 1.00 0.65 0.15
-    , RGB 1.00 0.92 0.70
-    ]
-
 -- | Light baked into the vertex colours: a key light from above and a
 -- dim fill from below, fixed in the world so the shape reads as you
 -- orbit. Two-sided, since we see shells from inside and out.
@@ -448,12 +494,7 @@ stepView st window v0 = do
   latest <- readIORef (latestJob st)
   v1 <- case latest of
     Just (jid, job)
-      | jid /= vJobId v0 -> do
-          -- killThread waits until the target takes the exception; do
-          -- that waiting on another thread so drawing never stalls
-          mapM_ (void . forkIO . killThread) (vWorker v0)
-          tid <- forkIO (worker (handoff st) (fieldCache st) (gpuRequests st) (gpuAvailable (vGpu v0)) jid job)
-          pure v0 {vJobId = jid, vJob = Just job, vWorker = Just tid, vBusy = True}
+      | jid /= vSeenJob v0 -> restart st v0 {vSeenJob = jid, vJob = Just job}
     _ -> pure v0
 
   -- graphics-card field work for the worker, a time budget per frame,
@@ -484,7 +525,7 @@ stepView st window v0 = do
   -- background stars here, so nothing competes with the glow
   cubeKey <- cubeKeyPressed
   starsKey <- starsKeyPressed
-  (cubeClick, starsClick) <- frame background $ do
+  (cubeClick, starsClick, coloursClick, dialog) <- frame background $ do
     scene3D cam (drawView v3')
     -- then add the volume's buffer over the scene
     case (vVolume v3', vAccum v3') of
@@ -494,12 +535,45 @@ stepView st window v0 = do
     (w, _) <- screenSize
     c <- button (w - 130) 10 120 26 (if vShowCube v3' then "Hide cube (C)" else "Show cube (C)")
     s <- button (w - 130) 42 120 26 (if vShowStars v3' then "Hide stars (S)" else "Show stars (S)")
-    pure (c, s)
-  pure
-    v3'
-      { vShowCube = vShowCube v3' /= (cubeKey || cubeClick)
-      , vShowStars = vShowStars v3' /= (starsKey || starsClick)
-      }
+    p <- button (w - 130) 74 120 26 "Colours..."
+    -- the colour dialogue, while open
+    d <- traverse rampDialog (vEdit v3')
+    pure (c, s, p, d)
+  let v4 =
+        v3'
+          { vShowCube = vShowCube v3' /= (cubeKey || cubeClick)
+          , vShowStars = vShowStars v3' /= (starsKey || starsClick)
+          }
+  case (dialog, vEdit v4) of
+    -- the button opens it (or closes it again)
+    _ | coloursClick ->
+      pure v4 {vEdit = maybe (Just (RampEdit (vRamp v4) 0)) (const Nothing) (vEdit v4)}
+    (Just (ed, action), Just _) -> case action of
+      RampNone -> pure v4 {vEdit = Just ed}
+      RampClose -> pure v4 {vEdit = Nothing}
+      RampReset -> pure v4 {vEdit = Just (RampEdit defaultEscapeRamp 0)}
+      RampApply -> do
+        -- the colours are baked into the volume and surfaces, so redo
+        -- those (the field itself is cached); keep them for next time
+        saveRamp (reStops ed)
+        restart st v4 {vEdit = Just ed, vRamp = reStops ed}
+    _ -> pure v4
+
+-- | (Re)start the worker on the current job with the current colours,
+-- under a fresh run id; anything still arriving from the old run is
+-- dropped by id.
+restart :: Shared -> View -> IO View
+restart st v = case vJob v of
+  Nothing -> pure v
+  Just job -> do
+    -- killThread waits until the target takes the exception; do that
+    -- waiting on another thread so drawing never stalls
+    mapM_ (void . forkIO . killThread) (vWorker v)
+    let rid = vRuns v + 1
+    tid <-
+      forkIO
+        (worker (handoff st) (fieldCache st) (gpuRequests st) (gpuAvailable (vGpu v)) (vRamp v) rid job)
+    pure v {vRuns = rid, vJobId = rid, vWorker = Just tid, vBusy = True}
 
 -- | Advance graphics-card field work: start on the worker's request if
 -- idle (dropping requests from a superseded job), or compute more

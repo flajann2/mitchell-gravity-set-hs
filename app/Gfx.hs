@@ -53,6 +53,9 @@ module Gfx
   , text
   , button
   , cubeKeyPressed
+  , RampEdit (..)
+  , RampAction (..)
+  , rampDialog
   , starsKeyPressed
   , slider
   , groupBox
@@ -93,10 +96,13 @@ import Raylib.Core.Models
   )
 import Raylib.Internal (WindowResources)
 import Raylib.Core.Shapes
-  ( drawCircleGradient
+  ( checkCollisionPointRec
+  , drawCircleGradient
   , drawCircleV
   , drawRectangle
+  , drawRectangleGradientH
   , drawRectangleGradientV
+  , drawRectangleLinesEx
   )
 import Raylib.Core.Text (drawText)
 import Raylib.Core.Textures (drawTextureRec)
@@ -104,7 +110,7 @@ import Raylib.Core.Textures (drawTextureRec)
 -- so an explicit import list would need PatternSynonyms syntax.
 import Raylib.Types
 import Raylib.Util (drawing, mode3D, withWindow)
-import Raylib.Util.GUI (guiButton, guiGroupBox, guiSliderBar)
+import Raylib.Util.GUI (guiButton, guiColorPicker, guiGroupBox, guiSliderBar, guiWindowBox)
 import Raylib.Util.Math (matrixIdentity)
 import Raylib.Util.RLGL
   ( c'rlLoadTexture
@@ -138,7 +144,7 @@ import Raylib.Util.RLGL
   )
 
 import MGS.Vec (V3 (..), cross, dot, normalize, (*^), (^+^), (^-^))
-import Palette (RGB (..), clamp01)
+import Palette (RGB (..), clamp01, maxRampStops)
 import qualified Palette as P
 
 rgb :: Int -> Int -> Int -> Color
@@ -691,6 +697,103 @@ boxWires side = drawCubeWires (Vector3 0 0 0) side side side
 
 text :: String -> Float -> Float -> Int -> Color -> IO ()
 text s x y size = drawText s (round x) (round y) size
+
+-- * The escape-ramp colour dialogue --------------------------------------
+
+-- | The dialogue's state: the stops being edited and the selected one.
+data RampEdit = RampEdit
+  { reStops :: [RGB]
+  , reSel :: Int
+  }
+
+data RampAction = RampNone | RampApply | RampReset | RampClose
+  deriving (Eq, Show)
+
+-- | Draw the colour dialogue and handle its controls for one frame: a
+-- live strip of the ramp, a row of stop swatches (click one to select
+-- it), raygui's colour picker for the selected stop, and buttons to add
+-- or remove a stop, reset to the defaults, apply, or close (the window's
+-- X). Returns the edited state and what was asked for.
+rampDialog :: RampEdit -> IO (RampEdit, RampAction)
+rampDialog ed = do
+  let x0 = 20
+      y0 = 80
+      w = 340
+      h = 440
+      stops = reStops ed
+      k = length stops
+      sel = max 0 (min (k - 1) (reSel ed))
+      innerW = w - 20
+  closed <- guiWindowBox (Rectangle x0 y0 w h) (Just "Escape-time colours")
+  drawText "quick escape" (round x0 + 10) (round y0 + 32) 12 (Color 200 200 210 255)
+  drawText "never escapes" (round (x0 + w) - 92) (round y0 + 32) 12 (Color 200 200 210 255)
+
+  -- the ramp itself, one gradient segment per pair of stops
+  let barY = round y0 + 48
+      segW = innerW / fromIntegral (max 1 (k - 1))
+  sequence_
+    [ drawRectangleGradientH
+        (round (x0 + 10 + fromIntegral i * segW))
+        barY
+        (ceiling segW)
+        24
+        (toColor a)
+        (toColor b)
+    | (i, (a, b)) <- zip [0 :: Int ..] (zip stops (drop 1 stops))
+    ]
+
+  -- the stops: click a swatch to edit it
+  let swY = y0 + 82
+      swW = min 30 ((innerW - fromIntegral (k - 1) * 4) / fromIntegral k)
+      swX i = x0 + 10 + fromIntegral i * (swW + 4)
+  clickedAt' <- do
+    down <- isMouseButtonPressed MouseButtonLeft
+    if down then Just <$> getMousePosition else pure Nothing
+  let hit = case clickedAt' of
+        Just m -> [i | i <- [0 .. k - 1], checkCollisionPointRec m (Rectangle (swX i) swY swW 24)]
+        Nothing -> []
+      sel' = case hit of
+        (i : _) -> i
+        [] -> sel
+  sequence_
+    [ do
+        drawRectangle (round (swX i)) (round swY) (round swW) 24 (toColor c)
+        let outline = if i == sel' then Color 255 255 255 255 else Color 90 90 110 255
+        drawRectangleLinesEx (Rectangle (swX i) swY swW 24) (if i == sel' then 3 else 1) outline
+    | (i, c) <- zip [0 ..] stops
+    ]
+
+  -- the picker for the selected stop (raygui puts the hue bar to its right)
+  picked <- guiColorPicker (Rectangle (x0 + 10) (y0 + 120) 240 240) (Just (toColor (stops !! sel')))
+  let stops1 = [if i == sel' then fromColor picked else c | (i, c) <- zip [0 ..] stops]
+
+  -- buttons
+  let by = y0 + 372
+      bw = (innerW - 10) / 3
+  addP <- button (x0 + 10) by bw 26 "Add stop"
+  remP <- button (x0 + 15 + bw) by bw 26 "Remove stop"
+  resetP <- button (x0 + 20 + 2 * bw) by bw 26 "Reset"
+  applyP <- button (x0 + 10) (by + 32) innerW 26 "Apply"
+
+  let (stops2, sel2)
+        | addP && k < maxRampStops =
+            -- a new stop just after the selected one, halfway to the next
+            let next = if sel' + 1 < k then stops1 !! (sel' + 1) else stops1 !! sel'
+                new = P.mix 0.5 (stops1 !! sel') next
+             in (take (sel' + 1) stops1 ++ [new] ++ drop (sel' + 1) stops1, sel' + 1)
+        | remP && k > 2 = (take sel' stops1 ++ drop (sel' + 1) stops1, max 0 (min (k - 2) sel'))
+        | otherwise = (stops1, sel')
+      action
+        | closed = RampClose
+        | applyP = RampApply
+        | resetP = RampReset
+        | otherwise = RampNone
+  pure (RampEdit stops2 sel2, action)
+
+fromColor :: Color -> RGB
+fromColor (Color r g b _) = RGB (f r) (f g) (f b)
+  where
+    f x = fromIntegral x / 255
 
 -- | The C key, which toggles the reference cube in the MGS window.
 cubeKeyPressed :: IO Bool
