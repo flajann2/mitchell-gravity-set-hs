@@ -139,6 +139,8 @@ data View = View
   , vGpu :: GpuField
   , vRun :: Maybe GpuRun
   -- ^ a field being computed on the graphics card
+  , vShowCube :: !Bool
+  -- ^ draw the +-100 reference cube?
   }
 
 surfaceMain :: IO ()
@@ -153,7 +155,7 @@ surfaceMain = do
       gpu <- loadGpuField
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -456,10 +458,13 @@ stepView st window v0 = do
   let v3' = v2 {vCam = cam}
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
-  frame background $ do
+  key <- cubeKeyPressed
+  clicked <- frame background $ do
     scene3D cam (drawView v3')
     hud v3'
-  pure v3'
+    (w, _) <- screenSize
+    button (w - 130) 10 120 26 (if vShowCube v3' then "Hide cube (C)" else "Show cube (C)")
+  pure v3' {vShowCube = vShowCube v3' /= (key || clicked)}
 
 -- | Advance graphics-card field work: start on the worker's request if
 -- idle (dropping requests from a superseded job), or compute more
@@ -555,9 +560,9 @@ textColour = rgb 220 220 220
 
 drawView :: View -> IO ()
 drawView v = do
-  -- the world cube the stars live in, kept for reference; the surfaces
-  -- extend past it, out to the escape radius
-  boxWires (realToFrac (2 * worldRange)) gridColour
+  -- the world cube the stars live in, kept for reference (toggled by
+  -- the button or C); the set extends past it, out to the escape radius
+  when (vShowCube v) $ boxWires (realToFrac (2 * worldRange)) gridColour
   let light = lightDir (vCam v)
       stars = maybe [] jobStars (vJob v)
       mat = vMat v

@@ -45,6 +45,7 @@ module Gfx
   , boxWires
   , text
   , button
+  , cubeKeyPressed
   , slider
   , groupBox
   , screenSize
@@ -67,6 +68,7 @@ import Raylib.Core
   , getScreenWidth
   , getWorldToScreen
   , isMouseButtonDown
+  , isKeyPressed
   , isMouseButtonPressed
   , setConfigFlags
   , windowShouldClose
@@ -582,6 +584,10 @@ boxWires side = drawCubeWires (Vector3 0 0 0) side side side
 
 text :: String -> Float -> Float -> Int -> Color -> IO ()
 text s x y size = drawText s (round x) (round y) size
+
+-- | The C key, which toggles the reference cube in the MGS window.
+cubeKeyPressed :: IO Bool
+cubeKeyPressed = isKeyPressed KeyC
 
 button :: Float -> Float -> Float -> Float -> String -> IO Bool
 button x y w h label = guiButton (Rectangle x y w h) (Just label)
