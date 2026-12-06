@@ -162,10 +162,14 @@ worker out cache jid job = do
   let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
     field <- cachedField cache job d (d == finalDetail)
-    let surfaces = computeLayers job field
-    forM_ (zip [0 ..] surfaces) $ \(si, (solid, lazyPieces)) -> do
+    -- each surface is built on demand from its index, so nothing holds
+    -- on to one after it is handed over (a shared list of surfaces
+    -- would keep every packed one alive until the pass ends)
+    let (count, surfaceAt) = computeLayers job field
+    forM_ [0 .. count - 1] $ \si -> do
+      let (solid, lazyPieces) = surfaceAt si
       pieces <- evaluate (force lazyPieces)
-      putMVar out (Chunk jid d (i == length steps) si (length surfaces) solid pieces)
+      putMVar out (Chunk jid d (i == length steps) si count solid pieces)
   where
     finalDetail = last (refinements (jobDetail job))
 
@@ -204,8 +208,11 @@ fieldBox job = Bounds (com ^-^ V3 h h h) (com ^+^ V3 h h h)
 -- shells are see-through, fainter and cooler the further out. Each is
 -- packed straight into the GPU's vertex format, layer by layer
 -- ('isoSurfaceWith'), so no boxed list of the whole surface is built.
-computeLayers :: RenderJob -> Field -> [(Bool, [VS.Vector Word32])]
-computeLayers job field = reverse (zipWith layer [0 ..] levels)
+--
+-- Returns how many surfaces there are and a function from index (0 =
+-- innermost) to that surface, so each is computed only when asked for.
+computeLayers :: RenderJob -> Field -> (Int, Int -> (Bool, [VS.Vector Word32]))
+computeLayers job field = (k, \si -> layer (k - 1 - si) (levels !! (k - 1 - si)))
   where
     fp = jobParms job
     levels = isoLevels fp (max 1 (min maxSurfaces (jobSurfaces job)))
