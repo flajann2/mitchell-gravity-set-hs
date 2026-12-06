@@ -573,6 +573,8 @@ stepView st window v00 = do
   -- the ramp the volume shader should use: the dialogue's, live, while
   -- it is open (closing without Apply goes back to the applied one)
   let liveStops = maybe (vRamp v2) reStops (vEdit v2)
+  -- the Brightness slider also scales the surfaces
+  setSurfaceBrightness window (vMat v2) (vBrightness v2)
   when (liveStops /= vShaderRamp v2) $ setVolumeRamp window (vVolShader v2) liveStops
   key <- case (vVolume v2, acc) of
     (Just vol, Just a) -> do

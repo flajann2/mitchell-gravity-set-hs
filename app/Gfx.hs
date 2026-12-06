@@ -31,6 +31,7 @@ module Gfx
   , Surface
   , SurfaceMaterial
   , loadSurfaceMaterial
+  , setSurfaceBrightness
   , uploadSurface
   , unloadSurface
   , drawSurface
@@ -349,7 +350,31 @@ type SurfaceMaterial = Material
 
 -- | The plain material: white texture, so vertex colours show as is.
 loadSurfaceMaterial :: IO SurfaceMaterial
-loadSurfaceMaterial = loadMaterialDefault
+loadSurfaceMaterial = do
+  m <- loadMaterialDefault
+  sh <- loadShaderFromMemory Nothing (Just (unlines surfaceShaderSource))
+  pure m {material'shader = sh}
+
+-- | Scale the surfaces' colours (the Brightness slider), clamped at white.
+setSurfaceBrightness :: Window -> SurfaceMaterial -> Float -> IO ()
+setSurfaceBrightness window m b =
+  setShaderValue (material'shader m) "brightness" (ShaderUniformFloat b) window
+
+-- | raylib's usual textured, vertex-coloured shading, times a brightness.
+surfaceShaderSource :: [String]
+surfaceShaderSource =
+    [ "#version 330"
+    , "in vec2 fragTexCoord;"
+    , "in vec4 fragColor;"
+    , "uniform sampler2D texture0;"
+    , "uniform vec4 colDiffuse;"
+    , "uniform float brightness;"
+    , "out vec4 finalColor;"
+    , "void main() {"
+    , "  vec4 c = texture(texture0, fragTexCoord) * colDiffuse * fragColor;"
+    , "  finalColor = vec4(min(c.rgb * brightness, vec3(1.0)), c.a);"
+    , "}"
+    ]
 
 -- | Upload triangles, three vertices each, interleaved in one buffer of
 -- 32-bit words: per vertex x, y, z (float bits) then one word of r g b
