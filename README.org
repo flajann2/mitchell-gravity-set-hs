@@ -80,9 +80,11 @@
    + The escape-time colour ramp (used by Surfaces, and by Volume when
      colouring by escape) is editable: "Colours..." in the MGS window
      opens a dialogue with a live strip of the ramp, a swatch per stop
-     and a colour picker; add or remove stops (2 to 10), reset to the
-     defaults, and Apply to re-colour (the field is cached, so only the
-     colouring is redone). Applied ramps are saved to
+     and a colour picker; add or remove stops (2 to 10), and reset to
+     the defaults. A volume shows edits live, as you pick: its slices
+     hold escape-time data and a shader applies the ramp when drawing.
+     Apply saves the ramp, and re-colours surfaces (their colours are in
+     the triangles; the field is cached, so only that is redone). Applied ramps are saved to
      =~/.config/mitchell-gravity-set/escape-ramp.txt= and loaded at
      start.
    + The field is computed on the graphics card by default (the "GPU"

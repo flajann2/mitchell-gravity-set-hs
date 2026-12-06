@@ -43,6 +43,9 @@ module Gfx
   , unloadSlices
   , unloadVolume
   , drawVolume
+  , VolumeShader
+  , loadVolumeShader
+  , setVolumeRamp
   , Accum
   , ensureAccum
   , accumulate
@@ -62,7 +65,7 @@ module Gfx
   , screenSize
   ) where
 
-import Control.Monad (forM, forM_)
+import Control.Monad (forM, forM_, when)
 import qualified Data.Vector.Storable as VS
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (fromBool)
@@ -70,7 +73,9 @@ import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (sizeOf)
 import Raylib.Core
   ( beginBlendMode
+  , beginShaderMode
   , beginTextureMode
+  , endShaderMode
   , endTextureMode
   , clearBackground
   , endBlendMode
@@ -80,6 +85,9 @@ import Raylib.Core
   , getScreenHeight
   , getScreenWidth
   , getWorldToScreen
+  , loadShaderFromMemory
+  , setShaderValue
+  , setShaderValueV
   , isMouseButtonDown
   , isKeyPressed
   , isMouseButtonPressed
@@ -442,6 +450,9 @@ data Slices = Slices
   , slY :: [Integer]
   , slZ :: [Integer]
   -- ^ texture ids of the slices across x, y and z
+  , slEscape :: Bool
+  -- ^ True: texels hold escape-time data (red t, green edge strength)
+  -- for 'VolumeShader' to colour with the ramp; False: baked colours
   }
 
 -- | Upload a stack of n slices, each n x n RGBA pixels (one 'Word32'
@@ -495,8 +506,8 @@ orbitDragging = isMouseButtonDown MouseButtonRight
 -- @quick@ (the camera is being dragged), only every k-th slice is drawn,
 -- k times as bright, for at most 128: same picture, a fraction of the
 -- work, so dragging stays smooth on fine grids.
-drawVolume :: Bool -> V3 -> Slices -> IO ()
-drawVolume quick eye s = do
+drawVolume :: VolumeShader -> Bool -> V3 -> Slices -> IO ()
+drawVolume (VolumeShader sh) quick eye s = do
   let V3 x0 y0 z0 = slLo s
       V3 x1 y1 z1 = slHi s
       n = slN s
@@ -526,6 +537,7 @@ drawVolume quick eye s = do
         | otherwise = 2
   glowPass $ do
     rlDisableBackfaceCulling
+    when (slEscape s) (beginShaderMode sh)
     case axis of
       -- slice i: columns y, rows z
       0 -> forM_ (every (zip [0 :: Int ..] (slX s))) $ \(i, tid) ->
@@ -541,7 +553,48 @@ drawVolume quick eye s = do
          in quad tid [vtx 0 0 ax0 ay0 z, vtx 1 0 ax1 ay0 z, vtx 1 1 ax1 ay1 z, vtx 0 1 ax0 ay1 z]
     rlSetTexture 0
     rlDrawRenderBatchActive
+    when (slEscape s) endShaderMode
     rlEnableBackfaceCulling
+
+-- | The shader that colours escape-time volume slices with the ramp: a
+-- texel's red is t, its green the edge strength; colour is the ramp at
+-- t squared, glow 0.32 x edge + 0.008 x t^2 (at 'volumeGlowScale', as
+-- before), times the vertex alpha. The ramp is a uniform, so changing
+-- it is instant: nothing is re-baked.
+newtype VolumeShader = VolumeShader Shader
+
+loadVolumeShader :: IO VolumeShader
+loadVolumeShader = VolumeShader <$> loadShaderFromMemory Nothing (Just (unlines volumeShaderSource))
+
+-- | Set the ramp the shader uses (2 to 10 stops).
+setVolumeRamp :: Window -> VolumeShader -> [RGB] -> IO ()
+setVolumeRamp window (VolumeShader sh) stops = do
+  let cs = take maxRampStops stops
+  setShaderValue sh "rampCount" (ShaderUniformInt (length cs)) window
+  setShaderValueV sh "ramp" (ShaderUniformVec3V [Vector3 r g b | RGB r g b <- cs]) window
+
+volumeShaderSource :: [String]
+volumeShaderSource =
+    [ "#version 330"
+    , "in vec2 fragTexCoord;"
+    , "in vec4 fragColor;"
+    , "uniform sampler2D texture0;"
+    , "uniform int rampCount;"
+    , "uniform vec3 ramp[10];"
+    , "out vec4 finalColor;"
+    , "vec3 rampAt(float t) {"
+    , "  float x = clamp(t, 0.0, 1.0) * float(rampCount - 1);"
+    , "  int i = clamp(int(floor(x)), 0, rampCount - 2);"
+    , "  return mix(ramp[i], ramp[i + 1], x - float(i));"
+    , "}"
+    , "void main() {"
+    , "  vec4 d = texture(texture0, fragTexCoord);"
+    , "  float t = d.r;"
+    , "  float edge = d.g;"
+    , "  float glow = 0.32 * edge + 0.008 * t * t;"
+    , "  finalColor = vec4(rampAt(t * t), glow * fragColor.a);"
+    , "}"
+    ]
 
 -- | A floating-point buffer (16-bit half floats per channel) the size
 -- of the window, for adding up volume slices. Added straight into the

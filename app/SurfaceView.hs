@@ -86,6 +86,8 @@ data VolChunk = VolChunk
   , vcAxis :: !Int
   -- ^ 0, 1, 2 for slices across x, y, z
   , vcBox :: !Bounds
+  , vcEscape :: !Bool
+  -- ^ escape-time data for the ramp shader, rather than baked colours
   , vcPixels :: !(VS.Vector Word32)
   }
 
@@ -153,12 +155,16 @@ data View = View
   -- ^ is the camera being dragged this frame?
   , vAccum :: Maybe Accum
   -- ^ where volume slices are added up before going on screen
-  , vAccumKey :: Maybe (OrbitCam, Int, Int, Bool, [Integer])
+  , vAccumKey :: Maybe (OrbitCam, Int, Int, Bool, [Integer], [RGB])
   -- ^ what the buffer last added up: camera, window size, quick or
   -- full, and which volume (its first slice's texture). The same key
   -- means the same picture, so it is not drawn again
   , vRamp :: [RGB]
   -- ^ the escape-time colour ramp in use
+  , vVolShader :: VolumeShader
+  -- ^ colours escape-time volumes with the ramp, at draw time
+  , vShaderRamp :: [RGB]
+  -- ^ the ramp last given to that shader
   , vEdit :: Maybe RampEdit
   -- ^ the colour dialogue, while open
   , vFrameT :: !Double
@@ -185,6 +191,7 @@ surfaceMain = do
     initial _ _ = do
       mat <- loadSurfaceMaterial
       gpu <- loadGpuField
+      volShader <- loadVolumeShader
       stops <- loadRamp
       pure
         View
@@ -209,6 +216,8 @@ surfaceMain = do
           , vAccum = Nothing
           , vAccumKey = Nothing
           , vRamp = stops
+          , vVolShader = volShader
+          , vShaderRamp = []
           , vEdit = Nothing
           , vFrameT = 0
           , vFrameMs = 0
@@ -300,10 +309,10 @@ worker out cache gpuQ useGpu stops jid job = do
           pieces <- evaluate (force lazyPieces)
           putMVar out (HSurface (Chunk jid d lastPass si count solid pieces))
       Volume -> do
-        voxels <- evaluate (volumeVoxels stops job field)
+        voxels <- evaluate (volumeVoxels job field)
         forM_ [2, 0, 1] $ \axis -> do
           pixels <- evaluate (volumeStack axis d voxels)
-          putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) pixels))
+          putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) (jobColouring job == ByEscape) pixels))
   where
     finalDetail = last (refinements (jobDetail job))
 
@@ -390,9 +399,9 @@ wordsPerTri = 3 * wordsPerVertex
 -- pixel's brightness is the sum of the glow along its line of sight.
 -- Points near the escape radius are left dark: the jump there is the
 -- edge of the computed region, not part of the set.
-volumeVoxels :: [RGB] -> RenderJob -> Field -> VS.Vector Word32
-volumeVoxels stops job f = case jobColouring job of
-  ByEscape -> volumeByEscape stops job f
+volumeVoxels :: RenderJob -> Field -> VS.Vector Word32
+volumeVoxels job f = case jobColouring job of
+  ByEscape -> volumeByEscape job f
   ByStar -> volumeByStar job f
 
 -- | Volume colouring by basin, after Jason Rampe: each point coloured
@@ -434,8 +443,8 @@ volumeByStar job f =
 -- structure shows as glowing sheets you can see through, with a faint
 -- haze inside the set. The colour runs from blue for quick escapes to
 -- gold-white for none.
-volumeByEscape :: [RGB] -> RenderJob -> Field -> VS.Vector Word32
-volumeByEscape stops job f =
+volumeByEscape :: RenderJob -> Field -> VS.Vector Word32
+volumeByEscape job f =
   VS.concat (withStrategy (parList rseq) [VS.generate (n * n) (voxel k) | k <- [0 .. n - 1]])
   where
     fp = jobParms job
@@ -445,11 +454,13 @@ volumeByEscape stops job f =
     com = centerOfMass (jobStars job)
     cutoff = escapeRadius fp * 0.95
     gRef = lim / 6
-    -- the same total glow whatever the grid: more slices, less each
-    -- stored at a fixed scale; drawVolume divides by the slice count
-    perSlice = volumeGlowScale
     val i j k = vals VU.! linearIndex n (clampI i, clampI j, clampI k)
     clampI = max 0 . min (n - 1)
+    -- Data, not colours: red is t (escape time, log scale, 0..1) and
+    -- green the edge strength (edge^1.5). The escape-volume shader
+    -- ('drawVolume') turns them into ramp colours and glow when drawing,
+    -- so a new palette shows at once, with nothing re-baked. Both are 0
+    -- outside the cutoff, which leaves those points dark.
     voxel k o =
       let (j, i) = o `divMod` n
           v = val i j k
@@ -460,13 +471,7 @@ volumeByEscape stops job f =
           t = log (1 + max 0 v) / log (1 + lim)
           edge = clamp01 (g / gRef)
           inside = norm (index2coord (fieldBounds f) n (i, j, k) ^-^ com) < cutoff
-          -- tuned against a Python preview of the default system: a
-          -- peak of about 0.8 of full brightness, nothing saturated
-          glowAmt = if inside then (0.02 * edge ** 1.5 + 0.0005 * t * t) * perSlice else 0
-          -- t squared spreads the colours: on a log scale most of the
-          -- escaping region sits high, and would all come out gold
-          RGB r gg b = ramp stops (t * t)
-       in packRGBA (byte r) (byte gg) (byte b) (byte glowAmt)
+       in if inside then packRGBA (byte t) (byte (edge ** 1.5)) 0 255 else 0
 
 -- | One axis's stack of slices from the voxels: for axis 2 (z) the
 -- voxels as they are (slice k, rows y, columns x); for axis 0 (x) slice
@@ -541,11 +546,15 @@ stepView st window v00 = do
   -- add the volume up in the float buffer first (see 'Accum'), but only
   -- when the picture would differ: a still camera reuses the last one,
   -- so idle frames (dialogue open, say) cost next to nothing
+  -- the ramp the volume shader should use: the dialogue's, live, while
+  -- it is open (closing without Apply goes back to the applied one)
+  let liveStops = maybe (vRamp v2) reStops (vEdit v2)
+  when (liveStops /= vShaderRamp v2) $ setVolumeRamp window (vVolShader v2) liveStops
   key <- case (vVolume v2, acc) of
     (Just vol, Just a) -> do
-      let k = (cam, round sw, round sh, dragNow, take 1 (slZ vol))
+      let k = (cam, round sw, round sh, dragNow, take 1 (slZ vol), liveStops)
       when (Just k /= vAccumKey v2) $
-        accumulate a cam (drawVolume dragNow (camPos cam) vol)
+        accumulate a cam (drawVolume (vVolShader v2) dragNow (camPos cam) vol)
       pure (Just k)
     _ -> pure Nothing
   let v3' =
@@ -555,6 +564,7 @@ stepView st window v00 = do
           , vAccum = acc
           , vAccumKey = key
           , vRedrew = key /= vAccumKey v2
+          , vShaderRamp = liveStops
           }
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
@@ -588,10 +598,12 @@ stepView st window v00 = do
       RampClose -> pure v4 {vEdit = Nothing}
       RampReset -> pure v4 {vEdit = Just (RampEdit defaultEscapeRamp 0)}
       RampApply -> do
-        -- the colours are baked into the volume and surfaces, so redo
-        -- those (the field itself is cached); keep them for next time
+        -- keep the ramp for next time. A volume already shows it (the
+        -- shader colours it as drawn); surfaces have their colours baked
+        -- into the triangles, so those are redone (the field is cached)
         saveRamp (reStops ed)
-        restart st v4 {vEdit = Just ed, vRamp = reStops ed}
+        let v5 = v4 {vEdit = Just ed, vRamp = reStops ed}
+        if fmap jobMode (vJob v5) == Just Surfaces then restart st v5 else pure v5
     _ -> pure v4
 
 -- | (Re)start the worker on the current job with the current colours,
@@ -731,7 +743,7 @@ finishStack v staging vc ids = do
           let Bounds lo hi = vcBox vc
           pure
             v
-              { vVolume = Just (Slices lo hi n xs ys zs)
+              { vVolume = Just (Slices lo hi n xs ys zs (vcEscape vc))
               , vSurfaces = []
               , vShown = Just (n, 0)
               , vBusy = not (vcLastPass vc)
@@ -764,7 +776,7 @@ drawView v = do
   -- without a float buffer, draw the volume straight in (it will be
   -- darker on fine grids: see 'Accum')
   case vAccum v of
-    Nothing -> mapM_ (drawVolume (vDragging v) (camPos (vCam v))) (vVolume v)
+    Nothing -> mapM_ (drawVolume (vVolShader v) (vDragging v) (camPos (vCam v))) (vVolume v)
     Just _ -> pure ()
   glowPass $ forM_ coloured $ \(c, Star _ p) -> glow p 2.5 0.8 c
 

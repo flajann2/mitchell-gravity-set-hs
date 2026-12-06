@@ -20,7 +20,10 @@ extra-doc-files:
 
 common shared
   default-language: GHC2021
-  ghc-options:      -Wall -O2
+  -- -fno-omit-yields: long pure loops (field, voxels) can be paused
+  -- promptly for GC and thread switches, so the drawing thread isn't
+  -- starved while they run
+  ghc-options:      -Wall -O2 -fno-omit-yields
 
 library
   import:          shared
@@ -49,7 +52,7 @@ executable mgs
     GpuField
     Palette
     SurfaceView
-  ghc-options:    -threaded -rtsopts "-with-rtsopts=-N -A16m -F1.25 -C0.005 -I0"
+  ghc-options:    -threaded -fno-omit-yields -rtsopts "-with-rtsopts=-N -A16m -F1.25 -C0.005 -I0"
   build-depends:
     , base
     , deepseq
