@@ -149,6 +149,8 @@ data View = View
   -- ^ draw the stars?
   , vDragging :: !Bool
   -- ^ is the camera being dragged this frame?
+  , vAccum :: Maybe Accum
+  -- ^ where volume slices are added up before going on screen
   }
 
 surfaceMain :: IO ()
@@ -163,7 +165,7 @@ surfaceMain = do
       gpu <- loadGpuField
       -- further back than the star view: the surfaces reach out to the
       -- escape radius (210 across at the default 200), not just +-100
-      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True True False)
+      pure (View defaultOrbit {orbitDist = 650} mat 0 Nothing Nothing [] Nothing False Nothing Nothing Nothing gpu Nothing True True False Nothing)
 
 -- | Read job lines until stdin closes, keeping only the newest.
 reader :: Shared -> IO ()
@@ -469,13 +471,25 @@ stepView st window v0 = do
     Just (HSurface c) -> receive v1u c
     Just (HVolume c) -> receiveVolume v1u c
 
-  let v3' = v2 {vCam = cam, vDragging = dragNow}
+  (sw, sh) <- screenSize
+  acc <- case vVolume v2 of
+    Just _ -> ensureAccum (vAccum v2) (round sw) (round sh)
+    Nothing -> pure (vAccum v2)
+  let v3' = v2 {vCam = cam, vDragging = dragNow, vAccum = acc}
+  -- add the volume up in the float buffer first (see 'Accum')
+  case (vVolume v3', acc) of
+    (Just vol, Just a) -> accumulate a cam (drawVolume dragNow (camPos cam) vol)
+    _ -> pure ()
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
   cubeKey <- cubeKeyPressed
   starsKey <- starsKeyPressed
   (cubeClick, starsClick) <- frame background $ do
     scene3D cam (drawView v3')
+    -- then add the volume's buffer over the scene
+    case (vVolume v3', vAccum v3') of
+      (Just _, Just a) -> composite a
+      _ -> pure ()
     hud v3'
     (w, _) <- screenSize
     c <- button (w - 130) 10 120 26 (if vShowCube v3' then "Hide cube (C)" else "Show cube (C)")
@@ -638,7 +652,11 @@ drawView v = do
   opaqueSurfaces $ mapM_ (drawSurface mat . snd) (filter fst (vSurfaces v))
   -- inner shells first, so the outer ones blend over them
   translucentSurfaces $ mapM_ (drawSurface mat . snd) (filter (not . fst) (vSurfaces v))
-  mapM_ (drawVolume (vDragging v) (camPos (vCam v))) (vVolume v)
+  -- without a float buffer, draw the volume straight in (it will be
+  -- darker on fine grids: see 'Accum')
+  case vAccum v of
+    Nothing -> mapM_ (drawVolume (vDragging v) (camPos (vCam v))) (vVolume v)
+    Just _ -> pure ()
   glowPass $ forM_ coloured $ \(c, Star _ p) -> glow p 2.5 0.8 c
 
 hud :: View -> IO ()

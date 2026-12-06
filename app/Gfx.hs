@@ -43,6 +43,10 @@ module Gfx
   , unloadSlices
   , unloadVolume
   , drawVolume
+  , Accum
+  , ensureAccum
+  , accumulate
+  , composite
   , translucentSurfaces
   , arrow
   , boxWires
@@ -63,6 +67,8 @@ import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (sizeOf)
 import Raylib.Core
   ( beginBlendMode
+  , beginTextureMode
+  , endTextureMode
   , clearBackground
   , endBlendMode
   , getMouseDelta
@@ -93,6 +99,7 @@ import Raylib.Core.Shapes
   , drawRectangleGradientV
   )
 import Raylib.Core.Text (drawText)
+import Raylib.Core.Textures (drawTextureRec)
 -- Imported whole: in h-raylib 5.5 Vector2/Vector3 are pattern synonyms,
 -- so an explicit import list would need PatternSynonyms syntax.
 import Raylib.Types
@@ -119,7 +126,11 @@ import Raylib.Util.RLGL
   , rlEnableDepthMask
   , rlEnableVertexArray
   , rlEnableVertexAttribute
+  , rlFramebufferAttach
+  , rlFramebufferComplete
+  , rlLoadFramebuffer
   , rlLoadVertexArray
+  , rlUnloadFramebuffer
   , rlSetClipPlanes
   , rlSetVertexAttribute
   , rlUnloadVertexArray
@@ -524,6 +535,74 @@ drawVolume quick eye s = do
     rlSetTexture 0
     rlDrawRenderBatchActive
     rlEnableBackfaceCulling
+
+-- | A floating-point buffer (16-bit half floats per channel) the size
+-- of the window, for adding up volume slices. Added straight into the
+-- 8-bit screen, each slice of a fine grid adds less than one step of
+-- brightness (under 1/255) and most of it rounds away, so the volume
+-- comes out dark; added up here first, nothing is lost, and the total
+-- goes onto the screen in one pass ('composite').
+data Accum = Accum
+  { acFbo :: Integer
+  , acTex :: Integer
+  , acW :: Int
+  , acH :: Int
+  }
+
+-- | An accumulation buffer for a window of this size: the old one if it
+-- still fits, else a new one. Nothing if the driver will not render to
+-- half-float textures (then draw the volume straight to the screen).
+ensureAccum :: Maybe Accum -> Int -> Int -> IO (Maybe Accum)
+ensureAccum old w h = case old of
+  Just a | acW a == w && acH a == h -> pure old
+  _ -> do
+    -- unloading a framebuffer also frees the texture attached to it
+    mapM_ (rlUnloadFramebuffer . acFbo) old
+    fbo <- rlLoadFramebuffer
+    tex <-
+      toInteger
+        <$> c'rlLoadTexture
+          nullPtr
+          (fromIntegral w)
+          (fromIntegral h)
+          (fromIntegral (fromEnum RLPixelFormatUncompressedR16G16B16A16))
+          1
+    rlFramebufferAttach fbo tex RLAttachmentColorChannel0 RLAttachmentTexture2D 0
+    ok <- rlFramebufferComplete fbo
+    if ok
+      then pure (Just (Accum fbo tex w h))
+      else do
+        rlUnloadFramebuffer fbo
+        pure Nothing
+
+accumTarget :: Accum -> RenderTexture
+accumTarget a =
+  RenderTexture
+    (acFbo a)
+    (Texture (acTex a) (acW a) (acH a) 1 PixelFormatUncompressedR16G16B16A16)
+    (Texture 0 0 0 1 PixelFormatUncompressedR8G8B8A8)
+
+-- | Draw into the buffer (cleared first) with the given camera. Call
+-- outside 'frame'. There is no depth buffer here, so what is drawn is
+-- not hidden behind the stars; it is glow, added over them anyway.
+accumulate :: Accum -> OrbitCam -> IO () -> IO ()
+accumulate a cam body = do
+  beginTextureMode (accumTarget a)
+  clearBackground (Color 0 0 0 0)
+  scene3D cam body
+  endTextureMode
+
+-- | Add the buffer onto the screen. Call inside 'frame', after the 3D
+-- scene. (Render textures are upside down, hence the negative height.)
+composite :: Accum -> IO ()
+composite a = do
+  beginBlendMode BlendAddColors
+  drawTextureRec
+    (renderTexture'texture (accumTarget a))
+    (Rectangle 0 0 (fromIntegral (acW a)) (negate (fromIntegral (acH a))))
+    (Vector2 0 0)
+    (Color 255 255 255 255)
+  endBlendMode
 
 -- * Sky ---------------------------------------------------------------
 
