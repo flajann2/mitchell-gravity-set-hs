@@ -8,18 +8,18 @@ description:
   placed by hand, with negative masses allowed) move under Newtonian
   gravity, one Euler step at a time; how long each takes to escape, and
   which star it passes closest to, form a fractal field over 3D space.
-  .
+
   The library (@MGS.*@) is the pure compute core: vectors, gravity, the
   Euler step, fractional escape times, closest-star basins, the field
   grid with Gaussian smoothing, and iso-surfaces by marching tetrahedra.
-  .
+
   The @mgs@ executable is an interactive explorer built on h-raylib: a
   config window with a live 3D view of the stars and moving point masses,
   and a second window drawing the set itself as a glowing volume or
   nested surfaces, computed on the GPU, recomputed live as you change
   the stars. It needs OpenGL 3.3 and X11 (or XWayland), and runs on
   Linux.
-  .
+
   See the README on GitHub for pictures and a full guide:
   <https://github.com/flajann2/mitchell-gravity-set-hs#readme>
 homepage:           https://github.com/flajann2/mitchell-gravity-set-hs#readme
