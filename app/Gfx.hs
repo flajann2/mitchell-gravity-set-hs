@@ -50,6 +50,8 @@ module Gfx
   , ensureAccum
   , accumulate
   , composite
+  , CompositeShader
+  , loadCompositeShader
   , translucentSurfaces
   , arrow
   , boxWires
@@ -654,15 +656,41 @@ accumulate a cam body = do
 
 -- | Add the buffer onto the screen. Call inside 'frame', after the 3D
 -- scene. (Render textures are upside down, hence the negative height.)
-composite :: Accum -> IO ()
-composite a = do
+composite :: Window -> CompositeShader -> Float -> Accum -> IO ()
+composite window (CompositeShader sh) exposure a = do
+  setShaderValue sh "exposure" (ShaderUniformFloat exposure) window
   beginBlendMode BlendAddColors
+  beginShaderMode sh
   drawTextureRec
     (renderTexture'texture (accumTarget a))
     (Rectangle 0 0 (fromIntegral (acW a)) (negate (fromIntegral (acH a))))
     (Vector2 0 0)
     (Color 255 255 255 255)
+  endShaderMode
   endBlendMode
+
+-- | Puts the float buffer on screen with exposure and gentle tone
+-- mapping: 1 - e^(-exposure x glow). Faint glow is lifted about
+-- linearly; bright cores roll off towards white instead of clipping, so
+-- the exposure can be raised to bring out thin sheets.
+newtype CompositeShader = CompositeShader Shader
+
+loadCompositeShader :: IO CompositeShader
+loadCompositeShader = CompositeShader <$> loadShaderFromMemory Nothing (Just (unlines compositeShaderSource))
+
+compositeShaderSource :: [String]
+compositeShaderSource =
+    [ "#version 330"
+    , "in vec2 fragTexCoord;"
+    , "in vec4 fragColor;"
+    , "uniform sampler2D texture0;"
+    , "uniform float exposure;"
+    , "out vec4 finalColor;"
+    , "void main() {"
+    , "  vec3 c = texture(texture0, fragTexCoord).rgb;"
+    , "  finalColor = vec4(vec3(1.0) - exp(-exposure * c), 1.0);"
+    , "}"
+    ]
 
 -- * Sky ---------------------------------------------------------------
 

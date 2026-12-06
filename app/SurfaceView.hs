@@ -165,6 +165,10 @@ data View = View
   -- ^ colours escape-time volumes with the ramp, at draw time
   , vShaderRamp :: [RGB]
   -- ^ the ramp last given to that shader
+  , vComp :: CompositeShader
+  -- ^ puts the volume's float buffer on screen with exposure
+  , vBrightness :: !Float
+  -- ^ the Brightness slider: a factor on top of the automatic exposure
   , vEdit :: Maybe RampEdit
   -- ^ the colour dialogue, while open
   , vFrameT :: !Double
@@ -192,6 +196,7 @@ surfaceMain = do
       mat <- loadSurfaceMaterial
       gpu <- loadGpuField
       volShader <- loadVolumeShader
+      comp <- loadCompositeShader
       stops <- loadRamp
       pure
         View
@@ -218,6 +223,8 @@ surfaceMain = do
           , vRamp = stops
           , vVolShader = volShader
           , vShaderRamp = []
+          , vComp = comp
+          , vBrightness = 1
           , vEdit = Nothing
           , vFrameT = 0
           , vFrameMs = 0
@@ -570,24 +577,32 @@ stepView st window v00 = do
   -- background stars here, so nothing competes with the glow
   cubeKey <- cubeKeyPressed
   starsKey <- starsKeyPressed
-  (cubeClick, starsClick, coloursClick, dialog) <- frame background $ do
+  (cubeClick, starsClick, coloursClick, dialog, bright) <- frame background $ do
     scene3D cam (drawView v3')
-    -- then add the volume's buffer over the scene
+    -- then add the volume's buffer over the scene, with exposure: the
+    -- glowing sheets are a voxel or two thick at any grid, and each
+    -- slice is scaled by 128/n, so finer grids come out darker in
+    -- proportion; the exposure makes up for that, times the slider
     case (vVolume v3', vAccum v3') of
-      (Just _, Just a) -> composite a
+      (Just vol, Just a) ->
+        composite window (vComp v3') (1.5 * vBrightness v3' * max 1 (fromIntegral (slN vol) / 128)) a
       _ -> pure ()
     hud v3'
     (w, _) <- screenSize
     c <- button (w - 130) 10 120 26 (if vShowCube v3' then "Hide cube (C)" else "Show cube (C)")
     s <- button (w - 130) 42 120 26 (if vShowStars v3' then "Hide stars (S)" else "Show stars (S)")
     p <- button (w - 130) 74 120 26 "Colours..."
+    -- brightness, on a log scale from x0.25 to x8
+    text (printf "Brightness x%.2f" (vBrightness v3')) (w - 130) 108 12 textColour
+    lb <- slider (w - 130) 124 120 14 (-2) 3 (logBase 2 (vBrightness v3'))
     -- the colour dialogue, while open
     d <- traverse rampDialog (vEdit v3')
-    pure (c, s, p, d)
+    pure (c, s, p, d, 2 ** lb)
   let v4 =
         v3'
           { vShowCube = vShowCube v3' /= (cubeKey || cubeClick)
           , vShowStars = vShowStars v3' /= (starsKey || starsClick)
+          , vBrightness = bright
           }
   case (dialog, vEdit v4) of
     -- the button opens it (or closes it again)
