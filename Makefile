@@ -92,9 +92,13 @@ uninstall: ## Remove the installed mgs
 # -------------------------------------------------------------- README -------
 # GitHub shows .github/README.md in preference to README.org.
 
+# Links in .github/README.md resolve from .github/, so relative links to
+# files in the repo (docs/x.png) are made root-relative (/docs/x.png).
+# In README.org, write them relative: [[file:docs/images/x.png]].
 $(README_MD): $(README_ORG)
 	@mkdir -p $(dir $@)
-	pandoc $(README_ORG) -f org -t gfm --wrap=none -o $@
+	pandoc $(README_ORG) -f org -t gfm --wrap=none | \
+	  sed -E 's#\]\((\./)?(docs|packaging|app|src|test)/#](/\2/#g' > $@
 
 readme: $(README_MD) ## Export README.org to .github/README.md
 

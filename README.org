@@ -1,11 +1,11 @@
-#+TITLE: Slit Scan
+#+TITLE: Mitchell Gravity Set
 #+OPTIONS: toc:nil num:nil
 
 * Mitchell Gravity Set, 5th Generation
 ** What does this do?
-[[/docs/images/mgs-01.png]]
-[[/docs/images/mgs-02.png]]
-[[/docs/images/mgs-03.png]]
+[[file:docs/images/mgs-01.png]]
+[[file:docs/images/mgs-02.png]]
+[[file:docs/images/mgs-03.png]]
 
 ** Introduction
    The Mitchell Gravity Set, 5th Generation.
