@@ -2,7 +2,7 @@
 
 ## What does this do?
 
-<span class="spurious-link" target="docs/images/mgs-01.pmg">*docs/images/mgs-01.pmg*</span> <span class="spurious-link" target="docs/images/mgs-02.pmg">*docs/images/mgs-02.pmg*</span> <span class="spurious-link" target="docs/images/mgs-03.pmg">*docs/images/mgs-03.pmg*</span>
+<span class="spurious-link" target="docs/images/mgs-01.png">*docs/images/mgs-01.png*</span> <span class="spurious-link" target="docs/images/mgs-02.png">*docs/images/mgs-02.png*</span> <span class="spurious-link" target="docs/images/mgs-03.png">*docs/images/mgs-03.png*</span>
 
 ## Introduction
 
