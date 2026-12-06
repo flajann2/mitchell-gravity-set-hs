@@ -16,6 +16,7 @@ module MGS.Physics
   , trajectory
   , escapeIterations
   , escapeTime
+  , escapeAndClosest
   ) where
 
 import Control.DeepSeq (NFData (..))
@@ -137,16 +138,34 @@ escapeIterations fp stars com = go 0
 -- terraced. 0 if the point starts outside, the iteration limit if it
 -- never escapes.
 escapeTime :: FieldParms -> [Star] -> V3 -> PosVel -> Double
-escapeTime fp stars com = go 0 Nothing
+escapeTime fp stars com = fst . escapeAndClosest fp stars com
+
+-- | 'escapeTime', together with which star (index into the list) the
+-- point came closest to on its way, counting its start and every step
+-- until it escaped or ran out of iterations. Colouring by that star,
+-- one colour per star, splits space into one basin per star; that is
+-- how Jason Rampe coloured the 3D set in Visions of Chaos. 0 when
+-- there are no stars.
+escapeAndClosest :: FieldParms -> [Star] -> V3 -> PosVel -> (Double, Int)
+escapeAndClosest fp stars com pv0 = go 0 Nothing (closer (-1, 1 / 0) pv0) pv0
   where
     limit = iterLimit fp
     er = escapeRadius fp
-    go :: Int -> Maybe Double -> PosVel -> Double
-    go !i prev pv
+    -- the nearest star so far, as (index, distance)
+    closer :: (Int, Double) -> PosVel -> (Int, Double)
+    closer best pv = foldl' pick best (zip [0 ..] stars)
+      where
+        pick b@(_, bd) (ix, Star _ sp) =
+          let sd = norm (pvPos pv ^-^ sp) in if sd < bd then (ix, sd) else b
+    go :: Int -> Maybe Double -> (Int, Double) -> PosVel -> (Double, Int)
+    go !i prev !best pv
       | d > er = case prev of
-          Nothing -> 0
-          Just dp -> fromIntegral (i - 1) + (er - dp) / (d - dp)
-      | i >= limit = fromIntegral limit
-      | otherwise = go (i + 1) (Just d) (eulerStep fp stars pv)
+          Nothing -> (0, star)
+          Just dp -> (fromIntegral (i - 1) + (er - dp) / (d - dp), star)
+      | i >= limit = (fromIntegral limit, star)
+      | otherwise =
+          let pv' = eulerStep fp stars pv
+           in go (i + 1) (Just d) (closer best pv') pv'
       where
         d = norm (pvPos pv ^-^ com)
+        star = max 0 (fst best)

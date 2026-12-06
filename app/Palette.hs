@@ -12,6 +12,7 @@ module Palette
   , starTint
   , negStarTint
   , massColour
+  , basinColour
   , clamp01
   ) where
 
@@ -94,3 +95,23 @@ massColour m
   | otherwise = RGB 0.5 0.5 0.55
   where
     t = realToFrac (logBase 500 (max 1 (abs m / 100)))
+
+-- | A distinct colour for star number @i@ and its basin: hues a golden
+-- ratio of a turn apart, so neighbouring indices never look alike.
+basinColour :: Int -> RGB
+basinColour i = hsv (snd (properFraction (fromIntegral i * 0.618034 :: Float) :: (Int, Float))) 0.75 1
+
+-- | Hue, saturation and value, each 0..1, to RGB.
+hsv :: Float -> Float -> Float -> RGB
+hsv h s v = case sector `mod` 6 of
+  0 -> RGB v t p
+  1 -> RGB q v p
+  2 -> RGB p v t
+  3 -> RGB p q v
+  4 -> RGB t p v
+  _ -> RGB v p q
+  where
+    (sector, f) = properFraction (h * 6) :: (Int, Float)
+    p = v * (1 - s)
+    q = v * (1 - s * f)
+    t = v * (1 - s * (1 - f))

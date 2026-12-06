@@ -71,8 +71,12 @@
      the reference cube.
    + Two ways to draw it, switched in the config window's "MGS Window"
      group: =Volume= (the default), a glowing see-through cloud built up
-     from stacks of textured slices, brightest where escape times change
-     fastest; and =Surfaces=, the nested iso-surfaces. A "Smoothing"
+     from stacks of textured slices; and =Surfaces=, the nested
+     iso-surfaces. The volume is coloured either by which star each
+     point came closest to on its way (=Colour: star=, the default; it
+     glows where the basins of different stars meet, as Jason Rampe
+     rendered the set in Visions of Chaos) or by escape time (glowing
+     where it changes fastest). A "Smoothing"
      slider blurs the field first (Gaussian, in grid cells), which
      rounds off the grid-hugging facets and specks. It follows the
      config window live: every change to the stars or field parameters
@@ -118,5 +122,8 @@
 
 ** Acknowledgements
    Thanks to Jason Rampe of Australia, author of
-   [[https://softology.pro/voc.htm][Visions of Chaos]], for his work
-   with the gravity set in that package.
+   [[https://softology.pro/voc.htm][Visions of Chaos]], who added 2D and
+   3D Mitchell Gravity Set fractals to it
+   ([[https://softologyblog.wordpress.com/2019/02/09/mitchell-gravity-set-fractals/][his 2019 post]]).
+   Colouring the 3D set by closest star, and showing only the edges
+   where those basins meet, follows his rendering.

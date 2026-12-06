@@ -46,6 +46,7 @@ data App = App
   , appDetail :: !Int
   , appSmoothing :: !Double
   , appMode :: !RenderMode
+  , appColouring :: !Colouring
   , appRenderer :: Maybe Handle
   -- ^ pipe to the surface window, while it is open
   , appSent :: Maybe RenderJob
@@ -61,7 +62,7 @@ main = do
   where
     initial _ = do
       r <- spawnRenderer
-      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume r Nothing)
+      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume ByStar r Nothing)
 
 -- | Start the surface window as a child process, with a pipe to it.
 spawnRenderer :: IO (Maybe Handle)
@@ -104,6 +105,7 @@ sendJob app = case appRenderer app of
         (appDetail app)
         (appSmoothing app)
         (appMode app)
+        (appColouring app)
 
 step :: App -> IO App
 step app0 = do
@@ -255,9 +257,18 @@ panel x0 app = do
 -- surface window if it was closed.
 mgsGroup :: Float -> Float -> Float -> App -> IO App
 mgsGroup x y w app = do
-  -- Surfaces <-> Volume
-  modePressed <- button (x + 10) y (w - 20) 24 ("Mode: " ++ show (appMode app) ++ "  (click to switch)")
+  -- two switches side by side: Volume <-> Surfaces, and (volume
+  -- colouring) closest star <-> escape time
+  let bw = (w - 25) / 2
+  modePressed <- button (x + 10) y bw 24 (show (appMode app))
+  colPressed <-
+    button (x + 15 + bw) y bw 24 $
+      if appColouring app == ByStar then "Colour: star" else "Colour: escape"
   let mode = if modePressed then (if appMode app == Volume then Surfaces else Volume) else appMode app
+      colouring =
+        if colPressed
+          then (if appColouring app == ByStar then ByEscape else ByStar)
+          else appColouring app
   s <-
     labelled x (y + 32) w "Surfaces (surface mode)" (show (appSurfaces app))
       1 (fromIntegral maxSurfaces) (fromIntegral (appSurfaces app))
@@ -276,6 +287,7 @@ mgsGroup x y w app = do
       , appDetail = round d
       , appSmoothing = sm
       , appMode = mode
+      , appColouring = colouring
       , appRenderer = r
       , appSent = if pressed && not open then Nothing else appSent app
       }

@@ -33,6 +33,7 @@ import Control.Parallel.Strategies (parList, rseq, withStrategy)
 import Control.Monad (forM_, void, when)
 import Data.IORef
 import Data.List (sortOn)
+import Data.Maybe (isJust)
 import qualified Data.Vector.Storable as VS
 import qualified Data.Vector.Unboxed as VU
 import Data.Bits (shiftL, (.|.))
@@ -280,14 +281,53 @@ wordsPerTri = 3 * wordsPerVertex
 -- | Each grid point's colour and glow for volume rendering, packed RGBA,
 -- x fastest then y then z. Drawn additively (see 'drawVolume'), so a
 -- pixel's brightness is the sum of the glow along its line of sight.
--- Glow comes mostly from where the escape time changes fast (the
--- boundaries between regions), so the structure shows as glowing
--- sheets you can see through, with a faint haze inside the set. The
--- colour runs from blue for quick escapes to gold-white for none.
 -- Points near the escape radius are left dark: the jump there is the
 -- edge of the computed region, not part of the set.
 volumeVoxels :: RenderJob -> Field -> VS.Vector Word32
-volumeVoxels job f =
+volumeVoxels job f = case jobColouring job of
+  ByEscape -> volumeByEscape job f
+  ByStar -> volumeByStar job f
+
+-- | Volume colouring by basin, after Jason Rampe: each point coloured
+-- by the star it came closest to, glowing only where its basin meets
+-- another (any of its six neighbours belongs to a different star), plus
+-- the faintest haze so the basins themselves read. Drawing every point
+-- just gives a white blob. Brightness tuned against a Python preview
+-- of the default system.
+volumeByStar :: RenderJob -> Field -> VS.Vector Word32
+volumeByStar job f =
+  VS.concat (withStrategy (parList rseq) [VS.generate (n * n) (voxel k) | k <- [0 .. n - 1]])
+  where
+    fp = jobParms job
+    n = fieldCube f
+    basins = fieldBasins f
+    com = centerOfMass (jobStars job)
+    cutoff = escapeRadius fp * 0.95
+    perSlice = 128 / fromIntegral n :: Float
+    basin i j k = basins VU.! linearIndex n (clampI i, clampI j, clampI k)
+    clampI = max 0 . min (n - 1)
+    voxel k o =
+      let (j, i) = o `divMod` n
+          b = basin i j k
+          edge =
+            any
+              (/= b)
+              [basin (i + 1) j k, basin (i - 1) j k, basin i (j + 1) k, basin i (j - 1) k, basin i j (k + 1), basin i j (k - 1)]
+          inside = norm (index2coord (fieldBounds f) n (i, j, k) ^-^ com) < cutoff
+          glowAmt
+            | not inside = 0
+            | edge = 0.010 * perSlice
+            | otherwise = 0.0006 * perSlice
+          RGB r g bl = basinColour (fromIntegral b)
+       in packRGBA (byte r) (byte g) (byte bl) (byte glowAmt)
+
+-- | Volume colouring by escape time. Glow comes mostly from where the
+-- escape time changes fast (the boundaries between regions), so the
+-- structure shows as glowing sheets you can see through, with a faint
+-- haze inside the set. The colour runs from blue for quick escapes to
+-- gold-white for none.
+volumeByEscape :: RenderJob -> Field -> VS.Vector Word32
+volumeByEscape job f =
   VS.concat (withStrategy (parList rseq) [VS.generate (n * n) (voxel k) | k <- [0 .. n - 1]])
   where
     fp = jobParms job
@@ -472,12 +512,16 @@ drawView v = do
   let light = lightDir (vCam v)
       stars = maybe [] jobStars (vJob v)
       mat = vMat v
-  forM_ stars $ \(Star m p) -> litSphere light p 2.5 (massColour m)
+  -- with the volume coloured by basin, each star wears its basin's colour
+  let byBasin = isJust (vVolume v) && fmap jobColouring (vJob v) == Just ByStar
+      starColour ix (Star m _) = if byBasin then basinColour ix else massColour m
+      coloured = zip (zipWith starColour [0 ..] stars) stars
+  forM_ coloured $ \(c, Star _ p) -> litSphere light p 2.5 c
   opaqueSurfaces $ mapM_ (drawSurface mat . snd) (filter fst (vSurfaces v))
   -- inner shells first, so the outer ones blend over them
   translucentSurfaces $ mapM_ (drawSurface mat . snd) (filter (not . fst) (vSurfaces v))
   mapM_ (drawVolume (camPos (vCam v))) (vVolume v)
-  glowPass $ forM_ stars $ \(Star m p) -> glow p 2.5 0.8 (massColour m)
+  glowPass $ forM_ coloured $ \(c, Star _ p) -> glow p 2.5 0.8 c
 
 hud :: View -> IO ()
 hud v = do

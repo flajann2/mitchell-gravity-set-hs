@@ -8,6 +8,7 @@
 module MGS.Surface
   ( RenderJob (..)
   , RenderMode (..)
+  , Colouring (..)
   , maxSmoothing
   , minDetail
   , maxDetail
@@ -32,8 +33,15 @@ data RenderJob = RenderJob
   , jobSmoothing :: Double
   -- ^ Gaussian blur of the field, in cells of the final grid
   , jobMode :: RenderMode
+  , jobColouring :: Colouring
   }
   deriving (Eq, Show, Read)
+
+-- | What colours the volume: which star each point came closest to
+-- (one colour per star, glowing where basins meet, as Jason Rampe did
+-- it), or how long each point took to escape.
+data Colouring = ByStar | ByEscape
+  deriving (Eq, Show, Read, Enum, Bounded)
 
 -- | How the set is drawn: nested iso-surfaces, or a glowing see-through
 -- cloud built up from slices of the field (volume rendering).

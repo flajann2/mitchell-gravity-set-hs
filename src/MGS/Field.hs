@@ -19,6 +19,7 @@ module MGS.Field
 
 import Control.Parallel.Strategies (parList, rdeepseq, withStrategy)
 import qualified Data.Vector.Unboxed as VU
+import Data.Word (Word8)
 
 import MGS.Physics
 import MGS.Vec
@@ -37,9 +38,12 @@ data Field = Field
   , fieldCube :: !Int
   -- ^ cells per side (at least 2)
   , fieldIters :: !(VU.Vector Float)
-  -- ^ stored single precision: half the memory (67 MB rather than 134
-  -- at 256 per side), and far more precision than the surfaces need
-  -- ^ fractional escape iterations ('escapeTime'), x fastest then y then z
+  -- ^ fractional escape iterations ('escapeTime'), x fastest then y
+  -- then z, stored single precision: half the memory (67 MB rather than
+  -- 134 at 256 per side), and far more precision than the surfaces need
+  , fieldBasins :: !(VU.Vector Word8)
+  -- ^ per cell, the index of the star its point came closest to
+  -- ('escapeAndClosest'), same order
   }
   deriving (Show)
 
@@ -71,13 +75,17 @@ coord2index (Bounds (V3 lx ly lz) (V3 hx hy hz)) n (V3 x y z) =
 renderField :: FieldParms -> [Star] -> Bounds -> Int -> Field
 renderField fp stars box n
   | n < 2 = error "renderField: need at least 2 cells per side"
-  | otherwise = Field box n (VU.concat slices)
+  | otherwise = Field box n (VU.concat (map fst slices)) (VU.concat (map snd slices))
   where
     com = centerOfMass stars
-    cell idx = escapeTime fp stars com (PosVel (index2coord box n idx) zeroV)
+    cell idx = escapeAndClosest fp stars com (PosVel (index2coord box n idx) zeroV)
     -- generated straight into an unboxed vector: no boxed list of the
     -- slice's n^2 values in between
-    slice k = VU.generate (n * n) $ \ij -> let (j, i) = ij `divMod` n in realToFrac (cell (i, j, k))
+    slice k =
+      VU.unzip . VU.generate (n * n) $ \ij ->
+        let (j, i) = ij `divMod` n
+            (t, s) = cell (i, j, k)
+         in (realToFrac t, fromIntegral (min 255 s))
     slices = withStrategy (parList rdeepseq) (map slice [0 .. n - 1])
 
 fieldAt :: Field -> Index3 -> Maybe Double

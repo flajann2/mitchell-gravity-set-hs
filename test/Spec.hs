@@ -63,7 +63,7 @@ main = hspec $ do
   describe "smoothField" $ do
     let n = 9
         box = cubeBounds 10
-        mk g = Field box n (VU.fromList [g i j k | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]])
+        mk g = Field box n (VU.fromList [g i j k | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]]) (VU.replicate (n * n * n) 0)
     it "leaves a constant field constant" $ do
       let f = smoothField 1.5 (mk (\_ _ _ -> 42))
       VU.all (\x -> abs (x - 42) < 1e-3) (fieldIters f) `shouldBe` True
@@ -86,7 +86,7 @@ main = hspec $ do
     let n = 21
         box = cubeBounds 10
         ball =
-          Field box n . VU.fromList $
+          flip (Field box n) (VU.replicate (n * n * n) 0) . VU.fromList $
             [ realToFrac (1000 - 100 * norm (index2coord box n (i, j, k)))
             | k <- [0 .. n - 1], j <- [0 .. n - 1], i <- [0 .. n - 1]
             ]
@@ -118,7 +118,7 @@ main = hspec $ do
       refinements 20 `shouldBe` [16, 20]
       refinements 1000 `shouldBe` [16, 24, 32, 48, 64, 96, 128, 192, maxDetail]
     it "round-trips a job through its wire format" $ do
-      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48 1.25 Volume
+      let job = RenderJob [Star (-300) (V3 1 2 3), Star 5000 zeroV] fp 3 48 1.25 Volume ByStar
       decodeJob (encodeJob job) `shouldBe` Just job
     it "rejects garbage on the wire" $
       decodeJob "not a job" `shouldBe` Nothing
@@ -171,6 +171,20 @@ main = hspec $ do
       -- at 9 after step 3, at 12 after step 4: radius 10 is a third of the way
       let fp = fp0 {deltaT = 1, escapeRadius = 10}
       escapeTime fp [] zeroV (PosVel zeroV (V3 3 0 0)) `shouldSatisfy` approx (3 + 1 / 3)
+    it "finds the star the trajectory comes closest to" $
+      withMaxSuccess 40 $ \(p :: V3) ->
+        let stars = defaultArrangement Tetrahedron
+            com = centerOfMass stars
+            pv = PosVel p zeroV
+            -- every state up to and including the escaping one (or the
+            -- last, at the limit), each checked against every star
+            states = take (escapeIterations fp0 stars com pv + 1) (trajectory fp0 stars pv)
+            dists = [(norm (pvPos s ^-^ sp), ix) | s <- states, (ix, Star _ sp) <- zip [0 ..] stars]
+            nearest = snd (foldl1 (\a b -> if fst b < fst a then b else a) dists)
+         in snd (escapeAndClosest fp0 stars com pv) == nearest
+    it "counts the starting point as the closest when it escapes at once" $
+      escapeAndClosest fp0 [Star 1 (V3 300 0 0), Star 1 (V3 (-300) 0 0)] zeroV (PosVel (V3 500 0 0) zeroV)
+        `shouldBe` (0, 0)
     it "gives the limit or 0 at the extremes, like escapeIterations" $ do
       escapeTime fp0 [] zeroV (PosVel zeroV zeroV) `shouldBe` fromIntegral (iterLimit fp0)
       escapeTime fp0 [] zeroV (PosVel (V3 500 0 0) zeroV) `shouldBe` 0
@@ -270,6 +284,9 @@ main = hspec $ do
           f = renderField fp0 stars b 5
           com = centerOfMass stars
       VU.length (fieldIters f) `shouldBe` 125
+      VU.length (fieldBasins f) `shouldBe` 125
+      fieldBasins f VU.! linearIndex 5 (4, 1, 2)
+        `shouldBe` fromIntegral (snd (escapeAndClosest fp0 stars com (PosVel (index2coord b 5 (4, 1, 2)) zeroV)))
       mapM_
         ( \idx ->
             fieldAt f idx
