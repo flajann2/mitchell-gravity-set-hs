@@ -17,6 +17,7 @@ module Gfx
   , OrbitCam (..)
   , defaultOrbit
   , updateOrbit
+  , updateOrbitWithin
   , sphere
   , litSphere
   , glowPass
@@ -35,6 +36,7 @@ module Gfx
   , uploadSurface
   , unloadSurface
   , drawSurface
+  , drawSurfaceAt
   , opaqueSurfaces
   , Slices (..)
   , uploadSlices
@@ -56,6 +58,19 @@ module Gfx
   , translucentSurfaces
   , arrow
   , boxWires
+  , wireBox
+  , line3D
+  , keyPressed
+  , darkStrip
+  , ImageTex (..)
+  , uploadImage
+  , unloadImage
+  , drawImage
+  , mousePos
+  , mouseWheel
+  , mouseDelta
+  , leftDown
+  , rightDown
   , text
   , button
   , cubeKeyPressed
@@ -100,6 +115,7 @@ import Raylib.Core
 import Raylib.Core.Models
   ( drawCubeWires
   , drawCylinderEx
+  , drawLine3D
   , drawMesh
   , drawSphere
   , drawSphereEx
@@ -116,13 +132,13 @@ import Raylib.Core.Shapes
   , drawRectangleLinesEx
   )
 import Raylib.Core.Text (drawText)
-import Raylib.Core.Textures (drawTextureRec)
+import Raylib.Core.Textures (drawTexturePro, drawTextureRec)
 -- Imported whole: in h-raylib 5.5 Vector2/Vector3 are pattern synonyms,
 -- so an explicit import list would need PatternSynonyms syntax.
 import Raylib.Types
 import Raylib.Util (drawing, mode3D, withWindow)
 import Raylib.Util.GUI (guiButton, guiColorPicker, guiGroupBox, guiSliderBar, guiWindowBox)
-import Raylib.Util.Math (matrixIdentity)
+import Raylib.Util.Math (matrixIdentity, matrixTranslate)
 import Raylib.Util.RLGL
   ( c'rlLoadTexture
   , c'rlLoadVertexBuffer
@@ -204,14 +220,19 @@ defaultOrbit :: OrbitCam
 defaultOrbit = OrbitCam (pi / 4) 0.6 380
 
 updateOrbit :: OrbitCam -> IO OrbitCam
-updateOrbit c = do
+updateOrbit = updateOrbitWithin 50 5000
+
+-- | 'updateOrbit' with the wheel's zoom kept between two distances (the
+-- MGS window scales them with how far it has zoomed into the set).
+updateOrbitWithin :: Float -> Float -> OrbitCam -> IO OrbitCam
+updateOrbitWithin lo hi c = do
   dragging <- isMouseButtonDown MouseButtonRight
   Vector2 dx dy <- getMouseDelta
   wheel <- getMouseWheelMove
   let (yaw, pitch)
         | dragging = (orbitYaw c - dx * 0.005, clampF (-1.5) 1.5 (orbitPitch c + dy * 0.005))
         | otherwise = (orbitYaw c, orbitPitch c)
-      dist = clampF 50 5000 (orbitDist c * (1 - wheel * 0.1))
+      dist = clampF lo hi (orbitDist c * (1 - wheel * 0.1))
   pure (OrbitCam yaw pitch dist)
 
 clampF :: Float -> Float -> Float -> Float
@@ -259,8 +280,15 @@ pickRay cam (w, h) (mx, my) = (eye, normalize dir)
     ny = 1 - 2 * realToFrac my / realToFrac h
     dir = fwd ^+^ (nx * tanHalf * aspect) *^ right ^+^ (ny * tanHalf) *^ up
 
+-- | Draw in 3D from the camera. The near and far clipping planes follow
+-- its distance, so a camera zoomed right down onto a tiny region of the
+-- set (distance well under 1) doesn't clip it all away, and depth keeps
+-- its precision at every scale.
 scene3D :: OrbitCam -> IO a -> IO a
-scene3D cam = mode3D (toCamera cam)
+scene3D cam body = do
+  let d = realToFrac (orbitDist cam) :: Double
+  rlSetClipPlanes (d * 0.002) (d * 40)
+  mode3D (toCamera cam) body
 
 v3 :: V3 -> Vector3
 v3 (V3 x y z) = Vector3 (realToFrac x) (realToFrac y) (realToFrac z)
@@ -445,6 +473,14 @@ unloadSurface s = do
 drawSurface :: SurfaceMaterial -> Surface -> IO ()
 drawSurface mat s = drawMesh (surfMesh s) mat matrixIdentity
 
+-- | Draw a surface moved by an offset: surfaces are stored relative to
+-- the centre of the region they were computed for (single-precision
+-- floats lose a deep zoom's detail far from the origin), and drawn
+-- relative to the camera's centre, so this is the difference of the two.
+drawSurfaceAt :: SurfaceMaterial -> V3 -> Surface -> IO ()
+drawSurfaceAt mat (V3 x y z) s =
+  drawMesh (surfMesh s) mat (matrixTranslate (realToFrac x) (realToFrac y) (realToFrac z))
+
 -- | Solid surfaces, seen from both sides (we can look inside a shell
 -- through a translucent one).
 opaqueSurfaces :: IO () -> IO ()
@@ -538,12 +574,19 @@ orbitDragging = isMouseButtonDown MouseButtonRight
 -- @quick@ (the camera is being dragged), only every k-th slice is drawn,
 -- k times as bright, for at most 128: same picture, a fraction of the
 -- work, so dragging stays smooth on fine grids.
-drawVolume :: VolumeShader -> Bool -> V3 -> Slices -> IO ()
-drawVolume (VolumeShader sh) quick eye s = do
-  let V3 x0 y0 z0 = slLo s
-      V3 x1 y1 z1 = slHi s
+--
+-- The slices' corners are in world space; @off@ (the camera's centre in
+-- the world) is taken off them in double precision before they become
+-- floats, so a deep zoom far from the origin keeps its detail. @eye@ is
+-- the camera position relative to that centre.
+drawVolume :: VolumeShader -> Bool -> V3 -> V3 -> Slices -> IO ()
+drawVolume (VolumeShader sh) quick eye off s = do
+  let cornerLo = slLo s ^-^ off
+      cornerHi = slHi s ^-^ off
+      V3 x0 y0 z0 = cornerLo
+      V3 x1 y1 z1 = cornerHi
       n = slN s
-      V3 dx dy dz = eye ^-^ 0.5 *^ (slLo s ^+^ slHi s)
+      V3 dx dy dz = eye ^-^ 0.5 *^ (cornerLo ^+^ cornerHi)
       half lo hi = (hi - lo) / (2 * fromIntegral (n - 1))
       (hx, hy, hz) = (half x0 x1, half y0 y1, half z0 z1)
       (ax0, ax1, ay0, ay1, az0, az1) = (x0 - hx, x1 + hx, y0 - hy, y1 + hy, z0 - hz, z1 + hz)
@@ -806,6 +849,97 @@ arrow p tip radius shaftCol headCol = do
 
 boxWires :: Float -> Color -> IO ()
 boxWires side = drawCubeWires (Vector3 0 0 0) side side side
+
+-- | A wire cube of the given side around a point.
+wireBox :: V3 -> Double -> Color -> IO ()
+wireBox c side = drawCubeWires (v3 c) s s s
+  where
+    s = realToFrac side
+
+line3D :: V3 -> V3 -> Color -> IO ()
+line3D a b = drawLine3D (v3 a) (v3 b)
+
+-- | Was this key pressed this frame? Letters, and [ ] - = for the zoom
+-- box and slice controls.
+keyPressed :: Char -> IO Bool
+keyPressed ch = maybe (pure False) isKeyPressed (lookup ch keys)
+  where
+    keys =
+      [ ('m', KeyM)
+      , ('p', KeyP)
+      , ('r', KeyR)
+      , ('x', KeyX)
+      , ('z', KeyZ)
+      , ('[', KeyLeftBracket)
+      , (']', KeyRightBracket)
+      , ('-', KeyMinus)
+      , ('=', KeyEqual)
+      ]
+
+-- | A see-through dark band across the window, behind text drawn over
+-- a bright picture.
+darkStrip :: Float -> Float -> IO ()
+darkStrip y h = do
+  w <- getScreenWidth
+  drawRectangle 0 (round y) w (round h) (Color 0 0 0 150)
+
+mousePos :: IO (Float, Float)
+mousePos = do
+  Vector2 x y <- getMousePosition
+  pure (x, y)
+
+mouseWheel :: IO Float
+mouseWheel = getMouseWheelMove
+
+mouseDelta :: IO (Float, Float)
+mouseDelta = do
+  Vector2 x y <- getMouseDelta
+  pure (x, y)
+
+leftDown, rightDown :: IO Bool
+leftDown = isMouseButtonDown MouseButtonLeft
+rightDown = isMouseButtonDown MouseButtonRight
+
+-- | A picture on the GPU: a texture id and its size in pixels.
+data ImageTex = ImageTex
+  { itId :: Integer
+  , itW :: Int
+  , itH :: Int
+  }
+
+-- | Upload w x h RGBA pixels (one 'Word32' each, rows top first). Must
+-- run on the GL thread. Nearest-pixel scaling, so a coarse pass shows
+-- as honest blocks rather than a blur.
+uploadImage :: Int -> Int -> VS.Vector Word32 -> IO ImageTex
+uploadImage w h pixels = VS.unsafeWith pixels $ \p -> do
+  tid <-
+    toInteger
+      <$> c'rlLoadTexture
+        (castPtr p)
+        (fromIntegral w)
+        (fromIntegral h)
+        (fromIntegral (fromEnum RLPixelFormatUncompressedR8G8B8A8))
+        1
+  rlTextureParameters tid RLTextureParamMagFilter glNearest
+  rlTextureParameters tid RLTextureParamMinFilter glLinear
+  pure (ImageTex tid w h)
+  where
+    glNearest = 0x2600
+    glLinear = 0x2601
+
+unloadImage :: ImageTex -> IO ()
+unloadImage = rlUnloadTexture . itId
+
+-- | Draw a picture stretched over a screen rectangle.
+drawImage :: ImageTex -> Float -> Float -> Float -> Float -> IO ()
+drawImage t x y w h =
+  drawTexturePro
+    (Texture (itId t) (itW t) (itH t) 1 PixelFormatUncompressedR8G8B8A8)
+    (Rectangle 0 0 (fromIntegral (itW t)) (fromIntegral (itH t)))
+    (Rectangle x y w h)
+    (Vector2 0 0)
+    0
+    (Color 255 255 255 255)
 
 text :: String -> Float -> Float -> Int -> Color -> IO ()
 text s x y size = drawText s (round x) (round y) size

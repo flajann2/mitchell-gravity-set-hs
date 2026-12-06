@@ -14,6 +14,7 @@ import MGS.Field
 import MGS.March
 import MGS.Physics
 import MGS.Simulation
+import MGS.Slice
 import MGS.Surface
 import MGS.Vec
 
@@ -294,6 +295,44 @@ main = hspec $ do
         )
         [(0, 0, 0), (4, 1, 2), (2, 2, 2), (4, 4, 4)]
       fieldAt f (5, 0, 0) `shouldBe` Nothing
+
+  describe "MGS.Slice" $ do
+    let stars = defaultArrangement Tetrahedron
+        com = centerOfMass stars
+        plane = planeFacing (V3 300 200 100) (V3 5 (-3) 2) 40
+        escapeAt p = escapeAndClosest fp0 stars com (PosVel p zeroV)
+    it "faces the viewer with right-angled unit axes" $ do
+      norm (spU plane) `shouldSatisfy` approx 1
+      norm (spV plane) `shouldSatisfy` approx 1
+      dot (spU plane) (spV plane) `shouldSatisfy` approx 0
+      -- both axes lie across the line of sight
+      let look = normalize (V3 5 (-3) 2 ^-^ V3 300 200 100)
+      dot look (spU plane) `shouldSatisfy` approx 0
+      dot look (spV plane) `shouldSatisfy` approx 0
+      -- v points up, u to the viewer's right
+      let V3 _ vy _ = spV plane in vy `shouldSatisfy` (> 0)
+    it "computes each pixel at its point on the plane" $ do
+      let (its, bs) = sliceField fp0 stars plane 4 2
+          -- 4 x 2 pixels: the shorter side (2) spans the square, so pixel
+          -- (i, j) sits at plane coordinates ((2i + 1 - 4) / 2, (2 - 2j - 1) / 2)
+          at i j = planePoint plane ((2 * fromIntegral i + 1 - 4) / 2) ((2 - 2 * fromIntegral j - 1) / 2)
+      VU.length its `shouldBe` 8
+      mapM_
+        ( \(i, j) -> do
+            let (t, s) = escapeAt (at (i :: Int) (j :: Int))
+            realToFrac (its VU.! (j * 4 + i)) `shouldBe` single t
+            bs VU.! (j * 4 + i) `shouldBe` fromIntegral s
+        )
+        [(0, 0), (3, 0), (1, 1), (2, 1)]
+    it "zooms about a point that stays put" $
+      property $ \(a0, b0) ->
+        let a = max (-1) (min 1 a0)
+            b = max (-1) (min 1 b0)
+            z = zoomPlaneAt 8 a b plane
+         in approxV (planePoint z a b) (planePoint plane a b) && approx (spHalf z) 5
+    it "round-trips through its text form" $ do
+      let job = SliceJob stars fp0 plane ByStar "x"
+      decodeSliceJob (encodeSliceJob job) `shouldBe` Just job
 
   describe "MGS.March" $ do
     let box = cubeBounds 16

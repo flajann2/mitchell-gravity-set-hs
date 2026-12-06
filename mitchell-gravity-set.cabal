@@ -58,6 +58,7 @@ library
     MGS.March
     MGS.Physics
     MGS.Simulation
+    MGS.Slice
     MGS.Surface
     MGS.Vec
   build-depends:
@@ -74,6 +75,7 @@ executable mgs
     Gfx
     GpuField
     Palette
+    SliceView
     SurfaceView
   ghc-options:    -threaded -fno-omit-yields -rtsopts "-with-rtsopts=-N -A16m -F1.25 -C0.005 -I0"
   build-depends:

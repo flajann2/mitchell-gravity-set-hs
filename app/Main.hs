@@ -34,6 +34,7 @@ import MGS.Physics
 import MGS.Simulation
 import MGS.Surface
 import MGS.Vec
+import SliceView (sliceMain)
 import SurfaceView (surfaceMain)
 
 data App = App
@@ -59,6 +60,7 @@ main = do
   args <- getArgs
   case args of
     ["--render"] -> surfaceMain
+    ["--slice"] -> sliceMain
     _ -> runWindow 1600 960 "Mitchell Gravity Set, 5th Generation" initial (const step)
   where
     initial _ = do
