@@ -28,60 +28,24 @@ The Mitchell Gravity Set, 5th Generation. This has a long history:
 
 The parallels between this and Babylon 5 is too striking. Babylons 1-3 met with mishaps, and Babylon 4 vanished. Just like that Data Visualization library!
 
-## Status (December 2026)
+## What it is
 
-The C++ version (flajann2/mitchell-gravity-set) has been ported to Haskell, with h-raylib replacing Qt 5 DataVisualization for the 3D view and raygui replacing the Qt widgets for the config panel.
+Put a few stars in space. Release a particle at rest at some point near them and let Newtonian gravity move it, one small time step after another. Most particles fall in, sling around the stars, and either stay bound or are flung out past an *escape radius*. Count how many steps each one takes to escape, for every starting point in a 3D grid: that field of escape times is the Mitchell Gravity Set. Its boundaries are fractal, as chaotic as the slingshots that make them.
 
-- Compute core (pure Haskell, tested): vectors, Newtonian acceleration, Eulerian integration, escape iterations, the field grid and its index/coordinate mapping, star arrangements on the five Platonic solids, and the marching-tetrahedra cube dicer.
+Each step is the semi-implicit Euler method. For a particle at position $\mathbf{p}$ with velocity $\mathbf{v}$, among stars of mass $m_i$ at $\mathbf{s}_i$:
 
-- `renderField` finishes what the C++ `render_with_callback` started: it computes the whole 3D field of escape iterations, one z-slice per spark, in parallel.
+$$\mathbf{a} = \sum_i \frac{-G\, m_i\, (\mathbf{p} - \mathbf{s}_i)}{|\mathbf{p} - \mathbf{s}_i|^3}, \qquad
+     \mathbf{v} \leftarrow \mathbf{v} + \Delta t\, \mathbf{a}, \qquad
+     \mathbf{p} \leftarrow \mathbf{p} + \Delta t\, \mathbf{v}$$
 
-- The viewer (`app/`) shows the stars, the centre of mass and the cube of free point masses as arrows along their velocity, with the same controls as the Qt GUI: star configurations, star selection, mass and position, FPM cube size and reset, the overall field parameters, and the simulation/centre/arrows toggles.
+The cube in the denominator is not a mistake: the numerator is a vector of length $r$, so one power of $r$ only turns it into a unit vector, and what is left falls off as the inverse square.
 
-- The view is shaded for depth: stars are lit spheres with a soft glow, coloured by mass (red-orange when light, blue-white when heavy); arrows are coloured by speed (blue slow, red fast) and fade into the distance; and the background is a sky gradient with nebulae and faint stars that turns with the camera.
+Two more things are recorded for each starting point:
 
-- Star masses can be negative, for one star or all of them (slider from -50000 to 50000, plus a `+/-` button to flip the sign). A negative mass repels and is drawn lavender to magenta. The centre of mass is weighted by the size of each mass, so cancelling masses can't throw it outside the stars.
+- *Fractional escape time.* When the particle crosses the escape radius during step $n$, the code interpolates where in that step it crossed, from its distance before and after, giving a value between $n - 1$ and $n$. Neighbouring points then get neighbouring values, and the set's shapes come out smooth instead of terraced. Points that never escape score the iteration limit; points that start outside the radius score 0.
+- *Closest star.* Which star the particle passed closest to on its way. That splits space into one basin per star, and the borders between basins are as fractal as the escape times.
 
-- The set itself: a second window shows nested iso-surfaces of the escape-iteration field, built by marching tetrahedra (the C++ `MakeMesh` step that was never written). The innermost, solid surface wraps the points that never escape; the see-through shells outside it mark fewer and fewer iterations. Escape counts are fractional (`escapeTime`): the step in which a point crosses the escape radius is interpolated, so the surfaces come out smooth instead of terraced. The field is computed out past the escape radius around the centre of mass, where everything escapes at once, so the surfaces close on their own and are never cut off by the reference cube.
-
-- Two ways to draw it, switched in the config window's "MGS Window" group: `Volume` (the default), a glowing see-through cloud built up from stacks of textured slices; and `Surfaces`, the nested iso-surfaces. The volume is coloured either by which star each point came closest to on its way (`By star`; it glows where the basins of different stars meet, as Jason Rampe rendered the set in Visions of Chaos) or by escape time (`By
-   escape`, the default; glowing where it changes fastest).
-
-- The escape-time colour ramp (used by Surfaces, and by Volume when colouring by escape) is editable: "Colours…" in the MGS window opens a dialogue with a live strip of the ramp, a swatch per stop and a colour picker; add or remove stops (2 to 10), and reset to the defaults. A volume shows edits live, as you pick: its slices hold escape-time data and a shader applies the ramp when drawing. Apply saves the ramp, and re-colours surfaces (their colours are in the triangles; the field is cached, so only that is redone). Applied ramps are saved to `~/.config/mitchell-gravity-set/escape-ramp.txt` and loaded at start.
-
-- The field is computed on the graphics card by default (the "GPU" switch; "CPU" uses the Haskell code). A fragment shader runs each grid cell's trajectory, a z-slice per pass, a few slices a frame; it mirrors `escapeAndClosest` in single precision, and agreed with a double-precision reference on 99.8% of cells in testing (the rest are chaotic points where precision tips the outcome). Detail goes up to 512 per side. At 512, expect about 1.7 GB of RAM in the surface window while it prepares the volume, and about 1.6 GB of graphics memory for Volume mode's three slice stacks. A "Smoothing" slider blurs the field first (Gaussian, in grid cells), which rounds off the grid-hugging facets and specks. It follows the config window live: every change to the stars or field parameters recomputes it, drawing a coarse grid at once and refining up to the chosen detail. The "MGS Window" group sets the number of surfaces and the detail, and reopens the window if it was closed.
-
-## Layout
-
-| Module             | From the C++                                   |
-|--------------------|------------------------------------------------|
-| `MGS.Vec`          | `mgs::Vector`, `rotateToVector`                |
-| `MGS.Physics`      | `compute_acceleration`, `render_single_cell`   |
-| `MGS.Field`        | `Field`, `StarField`, `coords2index`           |
-| `MGS.March`        | `marching_tetrahedra.h`                        |
-| `MGS.Arrangements` | the `sl_make_*` Platonic-solid slots           |
-| `MGS.Simulation`   | the pure half of `StarFieldGUI`                |
-| `MGS.Config`       | the constants in `mgs.h`                       |
-| `app/Gfx.hs`       | the only module that touches h-raylib          |
-| `app/Main.hs`      | `StarConfig` and the drawing in `StarFieldGUI` |
-
-## Building
-
-Requires GHC 9.4 or later and cabal. h-raylib bundles raylib and raygui, but needs the X11 and OpenGL development libraries. On Arch:
-
-``` fish
-aura -S ghc cabal-install mesa libx11 libxrandr libxi libxcursor libxinerama
-cabal update
-cabal build
-cabal test
-cabal run mgs
-```
-
-`cabal run mgs` opens both windows: the config window and the MGS surface window (the same program, started as `mgs --render`).
-
-Right-drag orbits the camera; the mouse wheel zooms. Left-click a star to select it in the Stars panel.
-
-The library and tests were built and run with GHC 9.4.7. The viewer was written against the h-raylib 5.5.3 API but could not be compiled in the environment where it was ported, so expect the odd fix on the first `cabal build`. All h-raylib calls are confined to `app/Gfx.hs`.
+Stars can have negative mass, which repels.
 
 ## Installing
 
@@ -91,18 +55,138 @@ On Arch Linux, from the AUR:
 aura -A mitchell-gravity-set
 ```
 
-Then run `mgs`. It opens two windows: the config window and the MGS window. On a hybrid-graphics laptop, run it on the discrete GPU with `prime-run mgs`.
+Then run `mgs`. It opens two windows: the config window and the MGS window.
 
-From source (GHC and cabal-install):
+On a laptop with hybrid graphics (an Intel chip plus an NVIDIA card), programs run on the Intel chip unless told otherwise. The set is computed on the graphics card, so run it on the NVIDIA one:
 
 ``` fish
-make          # build
-make run      # build and run
-make test     # tests
-make install  # to ~/.local/bin
+aura -S nvidia-prime
+prime-run mgs
 ```
 
-`make help` lists the rest, including the release and AUR targets.
+The terminal shows raylib's `INFO: GL: Renderer:` line at start-up, naming the card in use.
+
+## Building from source
+
+GHC 9.4 or later and cabal-install. h-raylib bundles raylib and raygui, but needs the X11 and OpenGL development libraries. On Arch:
+
+``` fish
+aura -S ghc cabal-install mesa libx11 libxrandr libxi libxcursor libxinerama libxext
+cabal update
+make          # build
+make test     # run the tests
+make run      # build and run (make run-gpu: the same under prime-run)
+make install  # copy mgs to ~/.local/bin
+```
+
+`make help` lists every target, including the release and AUR ones.
+
+## Using it
+
+### The two windows
+
+The **config window** holds the controls and a live 3D view of the stars, with a cube of free point masses (FPMs) drawn as arrows that move under the stars' gravity. The **MGS window** draws the set itself, recomputed whenever the stars or field parameters change. It is the same program, started as `mgs --render`; it closes when the config window closes, and "Open MGS Window" brings it back.
+
+In both 3D views, **right-drag** orbits the camera and the **mouse wheel** zooms.
+
+### The config window
+
+- **Star Configs**: put stars on the vertices of one of the five Platonic solids (Tetrahedron 4, Octahedron 6, Cube 8, Dodecahedron 20, Icosahedron 12).
+
+- **Stars**: `<` and `>` step through "All stars" and each star in turn; or **left-click a star** in the 3D view to select it. **Mass** runs from -50000 to 50000 (negative repels); `+/-` flips the sign exactly. With one star selected, **X/Y/Z pos** move it within the
+
+  +-100 world cube. With "All stars", the mass applies to every star.
+
+- **Free Point Mass**: the size of the FPM cube (4 to 16 per side) and a button to put the arrows back where they started.
+
+- **Overall**: the field parameters, shared by the arrows and the set.
+
+  - *Grav Const* (0.0005 to 0.1, logarithmic slider).
+  - *delta T*, the time step (0.005 to 10, logarithmic). Larger steps make the integration coarser, and that coarseness is where much of the set's structure comes from; see *Getting good pictures*.
+  - *Iter Limit* (10 to 2000): steps before a point counts as never escaping.
+  - *Escape Radius* (10 to 1000), measured from the centre of mass.
+  - *Simulation Speed*: arrow steps per frame (1 to 20).
+
+- **Simulation**, **Center**, **Arrows**: pause or run the arrows, and show or hide the centre of mass (green) and the arrows.
+
+- **MGS Window**:
+
+  - *Volume* or *Surfaces*: how the set is drawn (below).
+  - *By escape* or *By star*: what colours the volume.
+  - *GPU* or *CPU*: where the field is computed.
+  - *Surfaces* (1 to 8): how many nested shells, in Surfaces mode only.
+  - *Detail* (16 to 512 cells per side): the final grid. Surfaces mode stops at 256.
+  - *Smoothing* (0 to 3 cells): blurs the field before drawing. It rounds off grid-aligned facets and lone specks, at the cost of detail finer than the blur.
+
+In the 3D view, stars are coloured by mass: red-orange when light, through white, to blue-white when heavy; negative masses are lavender to magenta; the selected star is gold. Arrows are coloured by speed, blue when slow to red when fast, and fade with distance.
+
+### The MGS window
+
+- **Volume** (the default) draws the set as a glowing, see-through cloud. It glows where the field changes fastest, so the set's boundaries show as luminous sheets you can see through.
+  - *By escape* (the default): coloured by escape time, through the escape-time ramp, from quick escapes to never escaping.
+  - *By star*: coloured by which star each point came closest to, glowing where the basins of different stars meet. This is how Jason Rampe rendered the set in Visions of Chaos. Each star is drawn in its basin's colour.
+- **Surfaces** draws nested shells at several escape times: the innermost, solid shell wraps the points that never escape (the set itself), and see-through shells outside it mark quicker and quicker escapes, coloured from the ramp.
+
+Every change starts with a quick coarse version and sharpens up to the chosen detail. The status line, top left, shows the grid, what is being drawn and whether it is still refining; the third line shows the frame time and what the window is busy with.
+
+Buttons, top right:
+
+- **Hide cube** (key `C`): the +-100 reference cube. The set itself reaches out to the escape radius, past the cube.
+- **Hide stars** (key `S`): the stars and their glow, for the set alone on black.
+- **Colours…**: the escape-time colour ramp (below).
+- **Brightness** (x0.25 to x8): instant. In Volume mode it sets the exposure, easing bright areas towards white rather than clipping; in Surfaces mode it scales the surface colours, with a soft roll-off.
+
+### The colour ramp
+
+"Colours…" opens a dialogue for the escape-time ramp: a strip showing it from quick escape (left) to never escapes (right), a swatch per colour stop, and a colour picker for the selected stop.
+
+- Click a swatch to select it, then pick its colour.
+- *Add stop* inserts one after the selected stop, halfway in colour to the next; *Remove stop* deletes the selected one (2 to 10 stops).
+- *Reset* puts the default ramp back in the dialogue.
+- *Apply* keeps the ramp, saves it, and in Surfaces mode re-colours the surfaces. The X closes the dialogue; closing without Apply goes back to the ramp you had.
+
+In Volume mode, By escape, edits show on the volume as you make them. The ramp is saved to `~/.config/mitchell-gravity-set/escape-ramp.txt` and loaded at start; delete that file to go back to the defaults.
+
+### Getting good pictures
+
+- The defaults (delta T 1.0, 300 iterations, escape radius 200) show the set straight away. At small time steps (0.1 and below) almost nothing released at rest ever escapes, and there is little to see.
+- Start at a detail of 64 to 128 while exploring, then raise it for a final look.
+- Volume, By star, is the most striking view; By escape shows the layering of escape times.
+- Hide the stars and the cube (`S`, `C`) for the set alone on black.
+- Try negative masses, and moving single stars off their solid.
+
+### Performance and memory
+
+- The field is computed on the graphics card, which takes seconds where the CPU took about a minute at 256 per side. If the shader won't compile on your driver, the MGS window says so in the terminal and falls back to the CPU.
+- Detail costs grow with the cube of the grid. At 512 per side (134 million cells), expect about 1.6 GB of graphics memory in Volume mode and a couple of GB of RAM while a pass is prepared. On a 4 GB graphics card, 384 is comfortable and 512 tight.
+- Many surfaces at a high detail can mean tens of millions of triangles; fewer surfaces, or Volume mode, cost far less.
+- While you drag the camera, the volume draws every few slices and background work pauses, so dragging stays smooth.
+
+## How it works
+
+- The compute core is pure Haskell (`src/`), with tests: vectors, Newtonian acceleration, the Euler step, escape times and closest stars, the field grid, Gaussian smoothing, star arrangements, and marching tetrahedra.
+- The field can also be computed by a fragment shader (`app/GpuField.hs`) that mirrors `escapeAndClosest` in single precision: each pixel of a render texture is one grid cell of a z-slice, computed in bands of rows a few at a time per frame and read back. It agreed with a double-precision reference on 99.8% of cells in testing; the rest are chaotic points where the precision tips the outcome.
+- The MGS window runs three threads: a reader taking jobs from the config window's pipe (newest wins), a worker that builds each pass (coarse to fine, killed and restarted when a newer job comes), and the drawing thread, which also runs the GPU work and uploads results a few milliseconds' worth per frame.
+- Volume mode draws three stacks of textured slices, one across each axis, using the stack most nearly facing the camera. Slices are added up in a half-float buffer (an 8-bit screen would round away the faint glow of fine grids) and put on screen with exposure and tone mapping. Escape-time slices hold data, not colours, and a shader applies the ramp as they are drawn, so palette changes need no recomputation.
+- Surfaces are packed per grid layer straight into the GPU's vertex format, and handed over one surface at a time to keep memory down.
+
+| Module               | What it does                                              |
+|----------------------|-----------------------------------------------------------|
+| `MGS.Vec`            | 3D vectors, ray-sphere intersection                       |
+| `MGS.Physics`        | stars, gravity, the Euler step, escape time, closest star |
+| `MGS.Field`          | the field grid, `renderField`, `smoothField`              |
+| `MGS.March`          | marching tetrahedra, iso-surfaces                         |
+| `MGS.Surface`        | render jobs, surface levels, refinement passes            |
+| `MGS.Arrangements`   | stars on the Platonic solids                              |
+| `MGS.Simulation`     | the star view's state, the arrows, star picking           |
+| `MGS.Config`         | constants                                                 |
+| `app/Main.hs`        | the config window                                         |
+| `app/SurfaceView.hs` | the MGS window                                            |
+| `app/GpuField.hs`    | the field on the GPU                                      |
+| `app/Gfx.hs`         | everything that touches h-raylib                          |
+| `app/Palette.hs`     | colours and ramps                                         |
+
+See `ChangeLog.org` for what changed in each release.
 
 ## Acknowledgements
 
