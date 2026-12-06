@@ -294,10 +294,14 @@ watchdog st = do
 -- over a surface or two; the GL thread drops them by job number.
 worker :: MVar Handoff -> FieldCache -> MVar FieldRequest -> Bool -> [RGB] -> Int -> RenderJob -> IO ()
 worker out cache gpuQ useGpu stops jid job = do
-  -- with the final field cached (only the surfaces changed, say) the
-  -- coarse passes would just be thrown away: go straight to it
+  -- with the final field cached (the surfaces, colours or mode changed,
+  -- say), skip most coarse passes, but still show one quick one first,
+  -- so something appears at once even when the final pass is slow
   final <- lookup (cacheKey job finalDetail) <$> readIORef cache
-  let steps = maybe (refinements (jobDetail job)) (const [finalDetail]) final
+  let full = refinements (effectiveDetail job)
+      steps = case final of
+        Nothing -> full
+        Just _ -> filter (\d -> d == 64 || d == finalDetail) full
   forM_ (zip [1 :: Int ..] steps) $ \(i, d) -> do
     raw <- cachedField cache (computeField gpuQ useGpu jid job) job d (d == finalDetail)
     -- the blur is given in cells of the final grid; scale it to this
@@ -321,7 +325,20 @@ worker out cache gpuQ useGpu stops jid job = do
           pixels <- evaluate (volumeStack axis d voxels)
           putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) (jobColouring job == ByEscape) pixels))
   where
-    finalDetail = last (refinements (jobDetail job))
+    finalDetail = last (refinements (effectiveDetail job))
+
+-- | Surfaces mode goes no finer than this: marching 134 million cells
+-- (512 per side) for several surfaces can make tens of millions of
+-- triangles, minutes of work and more than a laptop GPU's memory.
+surfacesMaxDetail :: Int
+surfacesMaxDetail = 256
+
+-- | The grid a job is actually drawn at: its detail, capped in
+-- Surfaces mode.
+effectiveDetail :: RenderJob -> Int
+effectiveDetail job = case jobMode job of
+  Surfaces -> min surfacesMaxDetail (jobDetail job)
+  Volume -> jobDetail job
 
 cacheKey :: RenderJob -> Int -> ([Star], FieldParms, Int)
 cacheKey job d = (jobStars job, jobParms job, d)
@@ -804,8 +821,12 @@ hud v = do
           let what = case vVolume v of
                 Just _ -> "volume" :: String
                 Nothing -> printf "%d surfaces, %d triangles" (jobSurfaces job) tris
-           in printf "Grid %d, %s%s" d what $
-                if vBusy v then printf ", refining to %d..." (jobDetail job) else ("" :: String)
+              capped =
+                if effectiveDetail job < jobDetail job
+                  then printf " (surfaces go up to %d)" surfacesMaxDetail
+                  else "" :: String
+           in printf "Grid %d, %s%s%s" d what capped $
+                if vBusy v then printf ", refining to %d..." (effectiveDetail job) else ("" :: String)
   text status 14 12 18 textColour
   text "Right-drag to orbit, wheel to zoom. Controls are in the config window." 14 36 14 (rgb 150 150 170)
   -- where the frame time goes, to track down sluggishness
