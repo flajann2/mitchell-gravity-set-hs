@@ -454,8 +454,9 @@ stepView st window v0 = do
     Just (HVolume c) -> receiveVolume v1g c
 
   let v3' = v2 {vCam = cam}
+  -- plain black behind the set: no sky gradient, nebulae or
+  -- background stars here, so nothing competes with the glow
   frame background $ do
-    sky cam
     scene3D cam (drawView v3')
     hud v3'
   pure v3'
@@ -548,7 +549,7 @@ receiveVolume v vc
         _ -> pure v {vVolStaging = Just staging {vsStacks = stacks}}
 
 background, gridColour, textColour :: Color
-background = rgb 8 10 22
+background = rgb 0 0 0
 gridColour = rgb 70 70 110
 textColour = rgb 220 220 220
 
