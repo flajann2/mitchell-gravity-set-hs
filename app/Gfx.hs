@@ -355,12 +355,14 @@ loadSurfaceMaterial = do
   sh <- loadShaderFromMemory Nothing (Just (unlines surfaceShaderSource))
   pure m {material'shader = sh}
 
--- | Scale the surfaces' colours (the Brightness slider), clamped at white.
+-- | Scale the surfaces' colours (the Brightness slider). Linear up to
+-- 0.8, then a soft knee that eases towards white instead of clipping.
 setSurfaceBrightness :: Window -> SurfaceMaterial -> Float -> IO ()
 setSurfaceBrightness window m b =
   setShaderValue (material'shader m) "brightness" (ShaderUniformFloat b) window
 
--- | raylib's usual textured, vertex-coloured shading, times a brightness.
+-- | raylib's usual textured, vertex-coloured shading, times a
+-- brightness, with a soft knee above 0.8.
 surfaceShaderSource :: [String]
 surfaceShaderSource =
     [ "#version 330"
@@ -372,7 +374,10 @@ surfaceShaderSource =
     , "out vec4 finalColor;"
     , "void main() {"
     , "  vec4 c = texture(texture0, fragTexCoord) * colDiffuse * fragColor;"
-    , "  finalColor = vec4(min(c.rgb * brightness, vec3(1.0)), c.a);"
+    , "  // linear up to 0.8, then easing towards white instead of clipping"
+    , "  vec3 x = c.rgb * brightness;"
+    , "  vec3 knee = vec3(0.8) + 0.2 * (vec3(1.0) - exp(-(x - vec3(0.8)) / 0.2));"
+    , "  finalColor = vec4(mix(x, knee, step(vec3(0.8), x)), c.a);"
     , "}"
     ]
 
