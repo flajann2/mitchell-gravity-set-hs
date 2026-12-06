@@ -73,10 +73,10 @@
      group: =Volume= (the default), a glowing see-through cloud built up
      from stacks of textured slices; and =Surfaces=, the nested
      iso-surfaces. The volume is coloured either by which star each
-     point came closest to on its way (=Colour: star=, the default; it
+     point came closest to on its way (=By star=; it
      glows where the basins of different stars meet, as Jason Rampe
-     rendered the set in Visions of Chaos) or by escape time (glowing
-     where it changes fastest).
+     rendered the set in Visions of Chaos) or by escape time (=By
+     escape=, the default; glowing where it changes fastest).
    + The escape-time colour ramp (used by Surfaces, and by Volume when
      colouring by escape) is editable: "Colours..." in the MGS window
      opens a dialogue with a live strip of the ramp, a swatch per stop

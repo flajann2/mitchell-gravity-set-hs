@@ -63,7 +63,7 @@ main = do
   where
     initial _ = do
       r <- spawnRenderer
-      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume ByStar True r Nothing)
+      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume ByEscape True r Nothing)
 
 -- | Start the surface window as a child process, with a pipe to it.
 spawnRenderer :: IO (Maybe Handle)
