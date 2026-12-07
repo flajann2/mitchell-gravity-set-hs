@@ -100,9 +100,9 @@ make install  # copy mgs to ~/.local/bin
 
 ## Using it
 
-### The two windows
+### The windows
 
-The **config window** holds the controls and a live 3D view of the stars, with a cube of free point masses (FPMs) drawn as arrows that move under the stars' gravity. The **MGS window** draws the set itself, recomputed whenever the stars or field parameters change. It is the same program, started as `mgs --render`; it closes when the config window closes, and "Open MGS Window" brings it back.
+The **config window** holds the controls and a live 3D view of the stars, with a cube of free point masses (FPMs) drawn as arrows that move under the stars' gravity. The **MGS window** draws the set itself, recomputed whenever the stars or field parameters change. It is the same program, started as `mgs --render`; it closes when the config window closes, and "Open MGS Window" brings it back. A third window, the **slice window** (`mgs --slice`), opens when you take a 2D slice in the MGS window.
 
 In both 3D views, **right-drag** orbits the camera and the **mouse wheel** zooms.
 
@@ -148,10 +148,37 @@ Every change starts with a quick coarse version and sharpens up to the chosen de
 
 Buttons, top right:
 
-- **Hide cube** (key `C`): the +-100 reference cube. The set itself reaches out to the escape radius, past the cube.
+- **Hide box** (key `C`): the +-100 reference cube, or when zoomed in, the outline of the region being computed. The set itself reaches out to the escape radius, past the cube.
 - **Hide stars** (key `S`): the stars and their glow, for the set alone on black.
 - **Colours…**: the escape-time colour ramp (below).
 - **Brightness** (x0.25 to x8): instant. In Volume mode it sets the exposure, easing bright areas towards white rather than clipping; in Surfaces mode it scales the surface colours, with a soft roll-off.
+
+### Zooming into the set
+
+Zooming recomputes the field inside a smaller region at the full detail, so each zoom shows finer structure than the last, as with the Mandelbrot set. This works in Volume and Surfaces mode alike. (The mouse wheel only moves the camera closer; it shows no new detail.)
+
+- **Left-click the set** to place the zoom box (yellow) where the mouse ray meets it: on the solid shell in Surfaces mode, on the brightest boundary along the ray in Volume mode (the first basin boundary when colouring by star). Click again to move it. It needs the finished final pass of the current region; while that is still computing, the status area says so.
+- **Zoom in** (key `Z`) computes the region inside the box and glides the camera in. With no box placed, it zooms on the centre of the current region.
+- **Smaller** / **Larger** (keys `[` and `]`) set the box size, and so the magnification of the next zoom: x2, x4 (the default), x8 or x16.
+- **Zoom out** (key `X`) goes back one zoom; **Whole set** (key `R`) goes back to the start.
+
+Zooms stack, and the status line shows the total magnification. Changing the stars or field parameters keeps the zoom, so you can raise the iteration limit while zoomed in, which deep zooms often need (as with the Mandelbrot set).
+
+The graphics card computes in single precision, which can no longer tell neighbouring grid points apart once a cell is smaller than about 1/250,000 of the distance from the origin (a few thousand times magnification near the stars). Beyond that, the field is computed on the CPU in double precision; the status line says so. It is correct but much slower, so a lower detail helps there.
+
+### 2D slices
+
+**2D slice** (key `P`) takes a flat cut through the set and shows it in the slice window. The plane faces the camera, so orbit to the angle you want first. It passes through the zoom box if one is placed (and is the box's size), or else through the centre of the current region (and is that region's size). The MGS window outlines the last slice in cyan. Press `P` again to take another; the slice window shows the new one.
+
+The slice is computed straight from the gravity at the slice window's own pixel resolution, not sampled from the 3D grid, so it is as sharp as the window and can be explored on its own. It is computed on the graphics card while single precision can tell its pixels apart, and deeper than that on the CPU in double precision; the second line of the window says which.
+
+- **Mouse wheel**: zoom in or out about the mouse.
+- **Left-drag**: pan.
+- `=` / `-`: zoom in or out about the centre.
+- `R`: back to the slice as it was taken.
+- `M`: colour by escape time (the same ramp as the volume) or by closest star.
+
+It too starts coarse and sharpens: at 1/4 and then full resolution on the graphics card, at 1/8, 1/4, 1/2 and full on the CPU. When the stars, field parameters or colours change, an open slice is recomputed with them, keeping any zoom made in the slice window.
 
 ### The colour ramp
 
