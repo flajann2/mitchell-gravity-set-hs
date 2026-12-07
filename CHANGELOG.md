@@ -1,6 +1,6 @@
 # Changelog for mitchell-gravity-set
 
-## Unreleased
+## 0.2.1.0 – 2026-12-07
 
 - Turn and size the zoom box and the 2D slice: Ctrl with the mouse turns, Ctrl with the wheel or a middle drag sizes (add Shift for the slice). Turned zoom regions are computed by turning the stars into the region's frame, so the field stays an axis-aligned grid; surfaces and volumes are drawn turned back. New library module `MGS.Rotation`.
 - Deep zoom in the MGS window, in Volume and Surfaces mode: left-click the set to place a zoom box, Z to recompute the field inside it at full detail; zooms stack (X out, R back to the whole set), with x2 to x16 per step. Geometry is drawn relative to the zoom region, the clipping planes follow the camera, and fields too fine for single precision are computed on the CPU in double precision.
@@ -15,10 +15,6 @@ First public release, on the AUR.
 - Colour by escape time (default) or by closest star; an editable, saved escape-time colour ramp with live preview; brightness with tone mapping; Gaussian smoothing; toggles for the reference cube and the stars.
 - The star view: lit, glowing stars coloured by mass (negative masses allowed), speed-coloured arrows with depth fade, a sky that turns with the camera, click to select a star, logarithmic sliders.
 - Memory and responsiveness work: packed, streamed surfaces and slices, a float accumulation buffer, no thunk build-up.
-
-## 0.2.1.0 – 2026-12-07
-
-- Added 3rd widow for 2S slices
 
 ## Earlier
 

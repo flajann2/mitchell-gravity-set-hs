@@ -1,6 +1,6 @@
 * Changelog for mitchell-gravity-set
 
-** Unreleased
+** 0.2.1.0 -- 2026-12-07
 
    + Turn and size the zoom box and the 2D slice: Ctrl with the mouse
      turns, Ctrl with the wheel or a middle drag sizes (add Shift for
@@ -39,9 +39,6 @@
      with the camera, click to select a star, logarithmic sliders.
    + Memory and responsiveness work: packed, streamed surfaces and
      slices, a float accumulation buffer, no thunk build-up.
-
-** 0.2.1.0 -- 2026-12-07
-   + Added 3rd widow for 2S slices
 
 ** Earlier
 
