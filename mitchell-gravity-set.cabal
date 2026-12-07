@@ -60,13 +60,18 @@ library
     MGS.Rotation
     MGS.Simulation
     MGS.Slice
+    MGS.State
     MGS.Surface
     MGS.Vec
   build-depends:
-    , base      >=4.17 && <5
-    , deepseq   >=1.4  && <1.6
-    , parallel  >=3.2  && <3.4
-    , vector    >=0.13 && <0.14
+    , aeson      >=2.1  && <2.3
+    , base       >=4.17 && <5
+    , bytestring >=0.11 && <0.13
+    , deepseq    >=1.4  && <1.6
+    , parallel   >=3.2  && <3.4
+    , text       >=2.0  && <2.2
+    , vector     >=0.13 && <0.14
+    , yaml       >=0.11.8 && <0.12
 
 executable mgs
   import:         shared
@@ -88,6 +93,7 @@ executable mgs
     , mitchell-gravity-set
     , parallel              >=3.2   && <3.4
     , process               >=1.6   && <1.7
+    , time                  >=1.9   && <1.16
     , unix                  >=2.7   && <2.9
     , vector                >=0.13  && <0.14
 
@@ -99,6 +105,7 @@ test-suite spec
   ghc-options:    -threaded -rtsopts "-with-rtsopts=-N"
   build-depends:
     , base                  >=4.17 && <5
+    , bytestring            >=0.11 && <0.13
     , hspec                 >=2.10 && <2.12
     , mitchell-gravity-set
     , QuickCheck            >=2.14 && <2.16

@@ -1,6 +1,7 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Main (main) where
 
+import qualified Data.ByteString.Char8 as BC
 import Data.List (nub, sort)
 import qualified Data.Vector as V
 import qualified Data.Vector.Storable as VS
@@ -16,6 +17,7 @@ import MGS.Physics
 import MGS.Simulation
 import MGS.Rotation
 import MGS.Slice
+import MGS.State
 import MGS.Surface
 import MGS.Vec
 
@@ -327,6 +329,45 @@ main = hspec $ do
             abs (t1 - t0) `shouldSatisfy` (< 1e-9 * max 1 t0)
         )
         [V3 10 20 30, V3 (-40) 5 12, V3 0 0 0, V3 55 (-60) 1]
+
+  describe "MGS.State" $ do
+    let st =
+          MgsState
+            { msStars = defaultArrangement Tetrahedron
+            , msField = fp0
+            , msSimSpeed = 1.5
+            , msRunning = False
+            , msFpmCube = 8
+            , msRender = RenderSettings Surfaces ByStar 5 128 0.5 False
+            , msConfigView = ConfigView (CamState 0.7 0.4 380) True False (Just 2)
+            , msWindow =
+                Just
+                  WindowView
+                    { wvCamera = CamState 0.1 (-0.2) 42.5
+                    , wvCentre = V3 1 2 3
+                    , wvZoom =
+                        [ RegionState (V3 0 0 0) 52.5 identityRot
+                        , RegionState (V3 10 (-5) 3) 13 (Rot (V3 0 1 0) (V3 (-1) 0 0) (V3 0 0 1))
+                        ]
+                    , wvZoomBox = Just (V3 11 (-4) 2)
+                    , wvZoomBoxAxes = identityRot
+                    , wvZoomFactor = 4
+                    , wvBrightness = 1.25
+                    , wvShowBox = False
+                    , wvShowStars = True
+                    , wvRamp = [(0, 0, 0.2), (1, 0.5, 0.25), (1, 1, 1)]
+                    , wvSlice = Just (SlicePlane (V3 1 1 1) (V3 1 0 0) (V3 0 1 0) 7)
+                    }
+            }
+    it "comes back the same through YAML" $
+      decodeState (encodeState st) `shouldBe` Right st
+    it "comes back the same without the MGS window" $
+      decodeState (encodeState st {msWindow = Nothing}) `shouldBe` Right st {msWindow = Nothing}
+    it "refuses a file from a newer version" $
+      decodeState (BC.pack "mgs-state: 99\nstars: []\n") `shouldSatisfy` either (const True) (const False)
+    it "passes messages to the MGS window intact" $
+      fmap (decodeToRenderer . encodeToRenderer) [RSaveView "/tmp/x.view", RLoadView (maybe undefined id (msWindow st))]
+        `shouldBe` map Just [RSaveView "/tmp/x.view", RLoadView (maybe undefined id (msWindow st))]
 
   describe "MGS.Slice" $ do
     let stars = defaultArrangement Tetrahedron

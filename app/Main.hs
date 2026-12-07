@@ -8,15 +8,36 @@
 -- The set itself is drawn in a second window ('SurfaceView'), run as a
 -- child process of this same executable (@mgs --render@). This window
 -- streams it a 'RenderJob' whenever the stars or field change.
+--
+-- The whole state (stars, field, settings, both windows' views) can be
+-- saved to a YAML file and loaded again ('MGS.State'): the Save state
+-- and Load state buttons (Ctrl+S, Ctrl+O), or @mgs FILE@ to start from
+-- one.
 module Main (main) where
 
-import Control.Concurrent (forkIO)
-import Control.Exception (IOException, try)
-import Control.Monad (foldM, void, when)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Exception (IOException, SomeException, try)
+import Control.Monad (foldM, forM_, void, when)
+import Data.Char (isSpace)
+import Data.IORef
+import Data.List (isPrefixOf, sort)
 import Data.Maybe (isJust)
+import qualified Data.Time as Time
 import qualified Data.Vector as V
+import GHC.Clock (getMonotonicTime)
+import System.Directory
+  ( XdgDirectory (XdgData)
+  , createDirectoryIfMissing
+  , doesFileExist
+  , getHomeDirectory
+  , getXdgDirectory
+  , listDirectory
+  , removeFile
+  )
 import System.Environment (getArgs, getExecutablePath, lookupEnv)
+import System.FilePath (takeExtension, (</>))
 import System.IO (BufferMode (LineBuffering), Handle, hClose, hFlush, hPutStrLn, hSetBuffering)
+import Text.Read (readMaybe)
 import System.Process
   ( CreateProcess (close_fds, std_in)
   , StdStream (CreatePipe)
@@ -32,6 +53,7 @@ import MGS.Arrangements
 import MGS.Config
 import MGS.Physics
 import MGS.Simulation
+import MGS.State
 import MGS.Surface
 import MGS.Vec
 import SliceView (sliceMain)
@@ -53,6 +75,24 @@ data App = App
   -- ^ pipe to the surface window, while it is open
   , appSent :: Maybe RenderJob
   -- ^ the last job sent to it
+  , appPendingView :: Maybe WindowView
+  -- ^ a loaded MGS window view, to send after the job
+  , appDialog :: Maybe Dialog
+  -- ^ the Save state / Load state dialogue, while open
+  , appNote :: IORef (Maybe (String, Double))
+  -- ^ a message for the 3D view and when it expires (saving finishes on
+  -- another thread, so this is shared)
+  }
+
+-- | The Save state / Load state dialogue.
+data Dialog = Dialog
+  { dlSaving :: !Bool
+  , dlDir :: FilePath
+  , dlFiles :: [FilePath]
+  , dlName :: String
+  , dlEditing :: !Bool
+  , dlScroll :: !Int
+  , dlPicked :: Maybe Int
   }
 
 main :: IO ()
@@ -61,11 +101,15 @@ main = do
   case args of
     ["--render"] -> surfaceMain
     ["--slice"] -> sliceMain
-    _ -> runWindow 1600 960 "Mitchell Gravity Set, 5th Generation" initial (const step)
+    [path] | not ("--" `isPrefixOf` path) -> start (Just path)
+    _ -> start Nothing
   where
-    initial _ = do
+    start path = runWindow 1600 960 "Mitchell Gravity Set, 5th Generation" (initial path) (const step)
+    initial path _ = do
       r <- spawnRenderer
-      pure (App newSim defaultOrbit AllStars True True 4 64 1 Volume ByEscape True r Nothing)
+      noteRef <- newIORef Nothing
+      let app = App newSim defaultOrbit AllStars True True 4 64 1 Volume ByEscape True r Nothing Nothing Nothing noteRef
+      maybe (pure app) (loadInto app) path
 
 -- | Start the surface window as a child process, with a pipe to it.
 spawnRenderer :: IO (Maybe Handle)
@@ -91,13 +135,28 @@ spawnRenderer = do
 sendJob :: App -> IO App
 sendJob app = case appRenderer app of
   Just h | appSent app /= Just job -> do
-    ok <- try (hPutStrLn h (encodeJob job) >> hFlush h)
+    ok <- try (hPutStrLn h (encodeToRenderer (RJob job)) >> hFlush h)
     case ok of
       Right () -> pure app {appSent = Just job}
       Left (_ :: IOException) -> do
         void (try (hClose h) :: IO (Either IOException ()))
         pure app {appRenderer = Nothing, appSent = Nothing}
   _ -> pure app
+  where
+    job = currentJob app
+
+-- | Send the MGS window anything else; False if it is gone.
+sendMsg :: App -> ToRenderer -> IO Bool
+sendMsg app msg = case appRenderer app of
+  Nothing -> pure False
+  Just h -> do
+    ok <- try (hPutStrLn h (encodeToRenderer msg) >> hFlush h)
+    pure $ case ok of
+      Right () -> True
+      Left (_ :: IOException) -> False
+
+currentJob :: App -> RenderJob
+currentJob app = job
   where
     sim = appSim app
     job =
@@ -116,11 +175,13 @@ step app0 = do
   cam <- updateOrbit (appCam app0)
   click <- clickedAt
   (sw, sh) <- screenSize
-  let -- a left click in the 3D view (not on the panel) selects the
-      -- star under the mouse; a click on empty space changes nothing
+  let -- a left click in the 3D view (not on the panel, the state
+      -- buttons or the dialogue) selects the star under the mouse; a
+      -- click on empty space changes nothing
+      onUi (mx, my) = (mx < 280 && my < 44) || isJust (appDialog app0)
       picked = case click of
         Just (mx, my)
-          | mx < sw - panelWidth ->
+          | mx < sw - panelWidth && not (onUi (mx, my)) ->
               pickStar (pickRay cam (sw, sh) (mx, my)) (simStars (appSim app0))
         _ -> Nothing
       app1 = app0 {appCam = cam, appSel = maybe (appSel app0) OneStar picked}
@@ -129,12 +190,242 @@ step app0 = do
         | simRunning sim1 = iterate stepSim sim1 !! stepsPerFrame sim1
         | otherwise = sim1
       app2 = app1 {appSim = sim2}
-  app3 <- frame background $ do
+  ctrl <- ctrlDown
+  sKey <- keyPressed 's'
+  oKey <- keyPressed 'o'
+  now <- getMonotonicTime
+  note <- readIORef (appNote app2)
+  (app3, (saveB, loadB), dialogOut) <- frame background $ do
     sky cam
     scene3D cam (drawScene app2)
     (w, _) <- screenSize
-    panel (w - panelWidth) app2
-  sendJob app3
+    a <- panel (w - panelWidth) app2
+    sb <- button 10 10 125 26 "Save state (^S)"
+    lb <- button 145 10 125 26 "Load state (^O)"
+    forM_ note $ \(msg, until') -> when (until' > now) $ text msg 14 (sh - 30) 18 noteColour
+    d <- traverse dialog (appDialog a)
+    pure (a, (sb, lb), d)
+  -- open the dialogue (the buttons or Ctrl+S / Ctrl+O, not while typing
+  -- a name), or act on it
+  app4 <-
+    if (saveB || (ctrl && sKey && not typing)) then openDialog True app3
+      else if (loadB || (ctrl && oKey && not typing)) then openDialog False app3
+      else case dialogOut of
+        Just (d, act) -> dialogAction d act app3
+        Nothing -> pure app3
+  app5 <- sendJob app4
+  -- a loaded view goes after its job, so the MGS window has both
+  case appPendingView app5 of
+    Just wv | isJust (appRenderer app5) -> do
+      _ <- sendMsg app5 (RLoadView wv)
+      pure app5 {appPendingView = Nothing}
+    _ -> pure app5
+  where
+    typing = maybe False dlEditing (appDialog app0)
+
+-- * Saving and loading the whole state ---------------------------------
+
+noteColour :: Color
+noteColour = rgb 255 210 80
+
+-- | Show a message at the bottom of the 3D view for a few seconds.
+postNote :: IORef (Maybe (String, Double)) -> String -> IO ()
+postNote ref msg = do
+  now <- getMonotonicTime
+  writeIORef ref (Just (msg, now + 5))
+
+-- | Where saved states go by default.
+statesDir :: IO FilePath
+statesDir = (</> "states") <$> getXdgDirectory XdgData "mitchell-gravity-set"
+
+openDialog :: Bool -> App -> IO App
+openDialog saving app = do
+  dir <- statesDir
+  createDirectoryIfMissing True dir
+  files <- either (const []) id <$> (try (listDirectory dir) :: IO (Either IOException [FilePath]))
+  stamp <- Time.formatTime Time.defaultTimeLocale "%Y-%m-%d-%H%M%S" <$> Time.getZonedTime
+  let yamls = sort [f | f <- files, takeExtension f `elem` [".yaml", ".yml"]]
+  pure
+    app
+      { appDialog =
+          Just
+            Dialog
+              { dlSaving = saving
+              , dlDir = dir
+              , dlFiles = yamls
+              , dlName = if saving then "mgs-" ++ stamp ++ ".yaml" else ""
+              , dlEditing = False
+              , dlScroll = 0
+              , dlPicked = Nothing
+              }
+      }
+
+data DialogAction = DlNone | DlCancel | DlGo
+
+-- | Draw the dialogue: the saved states in the folder (pick one to fill
+-- in its name), a name box (a bare name goes in the folder; a path,
+-- with ~ for home, goes where it says), and the buttons.
+dialog :: Dialog -> IO (Dialog, DialogAction)
+dialog d = do
+  let x0 = 40
+      y0 = 60
+      title = if dlSaving d then "Save state" else "Load state"
+  closed <- windowBox x0 y0 560 440 title
+  text ("States in " ++ dlDir d) (x0 + 12) (y0 + 34) 14 textColour
+  (scroll, picked) <- listView (x0 + 12) (y0 + 54) 536 250 (dlFiles d) (dlScroll d) (dlPicked d)
+  text "File name (or a path):" (x0 + 12) (y0 + 316) 14 textColour
+  (toggleEdit, name) <- textBox (x0 + 12) (y0 + 336) 536 30 (dlName d) (dlEditing d)
+  go <- button (x0 + 12) (y0 + 384) 130 32 title
+  cancel <- button (x0 + 152) (y0 + 384) 100 32 "Cancel"
+  enter <- keyPressed '\n'
+  let newlyPicked = picked /= dlPicked d
+      name' = case picked of
+        Just i | newlyPicked, i < length (dlFiles d) -> dlFiles d !! i
+        _ -> name
+      d' =
+        d
+          { dlScroll = scroll
+          , dlPicked = picked
+          , dlName = name'
+          , dlEditing = if toggleEdit then not (dlEditing d) else dlEditing d
+          }
+      act
+        | closed || cancel = DlCancel
+        | go || (enter && not (dlEditing d) && not toggleEdit) = DlGo
+        | otherwise = DlNone
+  pure (d', act)
+
+dialogAction :: Dialog -> DialogAction -> App -> IO App
+dialogAction d act app = case act of
+  DlNone -> pure app {appDialog = Just d}
+  DlCancel -> pure app {appDialog = Nothing}
+  DlGo
+    | null (trim (dlName d)) -> pure app {appDialog = Just d}
+    | otherwise -> do
+        path <- resolvePath (dlDir d) (trim (dlName d))
+        let app' = app {appDialog = Nothing}
+        if dlSaving d then saveAs app' path else loadInto app' path
+  where
+    trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
+
+-- | A bare name goes in the states folder (with .yaml added if it has no
+-- extension); a path with a slash is used as it is, ~ meaning home.
+resolvePath :: FilePath -> String -> IO FilePath
+resolvePath dir name
+  | "~/" `isPrefixOf` name = (</> drop 2 name) <$> getHomeDirectory
+  | '/' `elem` name = pure name
+  | null (takeExtension name) = pure (dir </> name ++ ".yaml")
+  | otherwise = pure (dir </> name)
+
+-- | The config window's part of the state.
+configState :: App -> MgsState
+configState app =
+  MgsState
+    { msStars = simStars sim
+    , msField = fieldParms (simParms sim)
+    , msSimSpeed = simSpeed (simParms sim)
+    , msRunning = simRunning sim
+    , msFpmCube = simCube sim
+    , msRender =
+        RenderSettings
+          { rsMode = appMode app
+          , rsColouring = appColouring app
+          , rsSurfaces = appSurfaces app
+          , rsDetail = appDetail app
+          , rsSmoothing = appSmoothing app
+          , rsGpu = appGpu app
+          }
+    , msConfigView =
+        ConfigView
+          { cvCamera = CamState (fromFloat (orbitYaw cam)) (fromFloat (orbitPitch cam)) (fromFloat (orbitDist cam))
+          , cvShowCentre = appShowCenter app
+          , cvShowArrows = appShowArrows app
+          , cvSelected = case appSel app of
+              OneStar i -> Just i
+              AllStars -> Nothing
+          }
+    , msWindow = Nothing
+    }
+  where
+    sim = appSim app
+    cam = appCam app
+
+-- | Save: with the MGS window open, ask it for its view (written to a
+-- side file), and finish on another thread once it arrives, so drawing
+-- carries on. If it doesn't answer within a few seconds, save without it.
+saveAs :: App -> FilePath -> IO App
+saveAs app path = do
+  let st = configState app
+      side = path ++ ".view"
+      noteRef = appNote app
+  _ <- try (removeFile side) :: IO (Either IOException ())
+  asked <- sendMsg app (RSaveView side)
+  void . forkIO $ do
+    wv <- if asked then waitForView side (60 :: Int) else pure Nothing
+    r <- try (saveState path st {msWindow = wv})
+    postNote noteRef $ case r of
+      Left (e :: SomeException) -> "Could not save: " ++ show e
+      Right ()
+        | asked && wv == Nothing -> "Saved to " ++ path ++ " (without the MGS window's view: it didn't answer)"
+        | otherwise -> "Saved to " ++ path
+  pure app
+  where
+    waitForView _ 0 = pure Nothing
+    waitForView side n = do
+      there <- doesFileExist side
+      if not there
+        then threadDelay 50000 >> waitForView side (n - 1)
+        else do
+          txt <- try (readFile side >>= \s -> length s `seq` pure s) :: IO (Either IOException String)
+          _ <- try (removeFile side) :: IO (Either IOException ())
+          pure (either (const Nothing) readMaybe txt)
+
+-- | Load a state file: the config window takes its part now; the MGS
+-- window's part (opening it if need be) follows its job.
+loadInto :: App -> FilePath -> IO App
+loadInto app path = do
+  r <- try (loadState path) :: IO (Either IOException (Either String MgsState))
+  case r of
+    Left e -> app <$ postNote (appNote app) ("Could not read " ++ path ++ ": " ++ show e)
+    Right (Left err) -> app <$ postNote (appNote app) ("Could not load " ++ path ++ ": " ++ takeWhile (/= '\n') err)
+    Right (Right st) -> do
+      let n = length (msStars st)
+          cube = max minFpmCube (min maxFpmCube (msFpmCube st))
+          rs = msRender st
+          cv = msConfigView st
+          CamState yaw pitch dist = cvCamera cv
+          sim =
+            (appSim app)
+              { simStars = msStars st
+              , simParms = SimParms (msField st) (msSimSpeed st)
+              , simRunning = msRunning st
+              , simCube = cube
+              , simFpms = initialFpms worldRange cube
+              }
+      renderer <-
+        if isJust (msWindow st) && not (isJust (appRenderer app))
+          then spawnRenderer
+          else pure (appRenderer app)
+      postNote (appNote app) ("Loaded " ++ path)
+      pure
+        app
+          { appSim = sim
+          , appCam = OrbitCam (realToFrac yaw) (realToFrac pitch) (realToFrac dist)
+          , appSel = case cvSelected cv of
+              Just i | i >= 0, i < n -> OneStar i
+              _ -> AllStars
+          , appShowCenter = cvShowCentre cv
+          , appShowArrows = cvShowArrows cv
+          , appSurfaces = max 1 (min maxSurfaces (rsSurfaces rs))
+          , appDetail = max minDetail (min maxDetail (rsDetail rs))
+          , appSmoothing = max 0 (min maxSmoothing (rsSmoothing rs))
+          , appMode = rsMode rs
+          , appColouring = rsColouring rs
+          , appGpu = rsGpu rs
+          , appRenderer = renderer
+          , appSent = if renderer /= appRenderer app then Nothing else appSent app
+          , appPendingView = msWindow st
+          }
 
 -- * The 3D view ------------------------------------------------------
 

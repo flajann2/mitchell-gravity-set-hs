@@ -77,6 +77,9 @@ module Gfx
   , shiftDown
   , text
   , button
+  , windowBox
+  , textBox
+  , listView
   , cubeKeyPressed
   , RampEdit (..)
   , RampAction (..)
@@ -88,6 +91,7 @@ module Gfx
   ) where
 
 import Control.Monad (forM, forM_, when)
+import Data.List (intercalate)
 import qualified Data.Vector.Storable as VS
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (fromBool)
@@ -142,7 +146,7 @@ import Raylib.Core.Textures (drawTexturePro, drawTextureRec)
 -- so an explicit import list would need PatternSynonyms syntax.
 import Raylib.Types
 import Raylib.Util (drawing, mode3D, withWindow)
-import Raylib.Util.GUI (guiButton, guiColorPicker, guiGroupBox, guiSliderBar, guiWindowBox)
+import Raylib.Util.GUI (guiButton, guiColorPicker, guiGroupBox, guiListView, guiSliderBar, guiTextBox, guiWindowBox)
 import Raylib.Util.Math (matrixIdentity, matrixTranslate)
 import Raylib.Util.RLGL
   ( c'rlLoadTexture
@@ -896,6 +900,9 @@ keyPressed ch = maybe (pure False) isKeyPressed (lookup ch keys)
       , (']', KeyRightBracket)
       , ('-', KeyMinus)
       , ('=', KeyEqual)
+      , ('s', KeyS)
+      , ('o', KeyO)
+      , ('\n', KeyEnter)
       ]
 
 -- | A see-through dark band across the window, behind text drawn over
@@ -1073,6 +1080,20 @@ cubeKeyPressed = isKeyPressed KeyC
 -- | The S key, which toggles the stars in the MGS window.
 starsKeyPressed :: IO Bool
 starsKeyPressed = isKeyPressed KeyS
+
+-- | A window frame with a title; True when its close button is pressed.
+windowBox :: Float -> Float -> Float -> Float -> String -> IO Bool
+windowBox x y w h title = guiWindowBox (Rectangle x y w h) (Just title)
+
+-- | A one-line text box. Click it to start or stop editing; returns
+-- whether to toggle editing, and the text.
+textBox :: Float -> Float -> Float -> Float -> String -> Bool -> IO (Bool, String)
+textBox x y w h s editing = guiTextBox (Rectangle x y w h) s (Just 512) editing
+
+-- | A scrolling list to pick from: scroll index and picked item in,
+-- the same out.
+listView :: Float -> Float -> Float -> Float -> [String] -> Int -> Maybe Int -> IO (Int, Maybe Int)
+listView x y w h items = guiListView (Rectangle x y w h) (intercalate ";" items)
 
 button :: Float -> Float -> Float -> Float -> String -> IO Bool
 button x y w h label = guiButton (Rectangle x y w h) (Just label)

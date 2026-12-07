@@ -62,7 +62,7 @@ import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
 import GHC.Clock (getMonotonicTime)
 import GHC.Float (castFloatToWord32)
-import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getXdgDirectory)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getXdgDirectory, renameFile)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.FilePath (takeDirectory, (</>))
 import System.Environment (getExecutablePath)
@@ -79,6 +79,7 @@ import MGS.March
 import MGS.Physics
 import MGS.Rotation
 import MGS.Slice
+import MGS.State
 import MGS.Surface
 import MGS.Vec
 import Palette
@@ -159,6 +160,11 @@ data Shared = Shared
   , gpuRequests :: MVar FieldRequest
   -- ^ fields the worker wants computed on the graphics card; the GL
   -- thread takes them one at a time (see 'GpuField')
+  , viewRequests :: IORef [FilePath]
+  -- ^ files the config window wants this window's view written to
+  -- (for saving the whole state)
+  , pendingView :: IORef (Maybe WindowView)
+  -- ^ a loaded view to take on
   }
 
 data View = View
@@ -244,7 +250,9 @@ data View = View
 
 surfaceMain :: IO ()
 surfaceMain = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> newIORef [] <*> newEmptyMVar
+  st <-
+    Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> newIORef [] <*> newEmptyMVar
+      <*> newIORef [] <*> newIORef Nothing
   void (forkIO (reader st))
   void (forkIO (watchdog st))
   runWindow 1100 850 "Mitchell Gravity Set" (initial st) (stepView st)
@@ -326,7 +334,8 @@ saveRamp cs = do
     Left (e :: IOException) -> putStrLn ("MGS: could not save the colour ramp: " ++ show e)
     Right () -> pure ()
 
--- | Read job lines until stdin closes, keeping only the newest.
+-- | Read message lines until stdin closes: render jobs (keeping only
+-- the newest), and requests to save or take on a view.
 reader :: Shared -> IO ()
 reader st = loop `catch` \(_ :: IOException) -> writeIORef (inputClosed st) True
   where
@@ -336,9 +345,12 @@ reader st = loop `catch` \(_ :: IOException) -> writeIORef (inputClosed st) True
         then writeIORef (inputClosed st) True
         else do
           line <- getLine
-          forM_ (decodeJob line) $ \job ->
-            atomicModifyIORef' (latestJob st) $ \old ->
-              (Just (maybe 1 ((+ 1) . fst) old, job), ())
+          forM_ (decodeToRenderer line) $ \msg -> case msg of
+            RJob job ->
+              atomicModifyIORef' (latestJob st) $ \old ->
+                (Just (maybe 1 ((+ 1) . fst) old, job), ())
+            RSaveView path -> atomicModifyIORef' (viewRequests st) (\ps -> (ps ++ [path], ()))
+            RLoadView wv -> writeIORef (pendingView st) (Just wv)
           loop
 
 -- | End the whole process if the config window's process has gone (we
@@ -716,7 +728,7 @@ stepView st window v00 = do
   -- a newer job: drop the old work and start on the new one (and keep
   -- an open slice window up to date with it)
   latest <- readIORef (latestJob st)
-  v1 <- case latest of
+  v1a <- case latest of
     Just (jid, job)
       | jid /= vSeenJob v0 -> restart st v0 {vSeenJob = jid, vJob = Just job} >>= resendSlice
     _ -> pure v0
@@ -724,6 +736,12 @@ stepView st window v00 = do
   -- graphics-card field work for the worker, a time budget per frame,
   -- paused while the camera is dragged so dragging stays smooth
   dragNow <- orbitDragging
+  -- the config window saving the whole state: write this window's part
+  -- for it (a loaded view is taken on at the end of the frame)
+  saveTo <- atomicModifyIORef' (viewRequests st) (\ps -> ([], ps))
+  mapM_ (writeView v1a) saveTo
+  let v1 = v1a
+
   v1g <- if dragNow then pure v1 else serveGpu st window v1
 
   -- finish uploading a slice stack before taking the next thing from
@@ -844,7 +862,7 @@ stepView st window v00 = do
     if vSliceDirty v4p && (not ctrl || now - vSliceSentAt v4p > 0.25)
       then (\v -> v {vSliceDirty = False, vSliceSentAt = now}) <$> sendSlice v4p
       else pure v4p
-  case (dialog, vEdit v4s) of
+  v5 <- case (dialog, vEdit v4s) of
     -- the button opens it (or closes it again)
     _ | coloursClick ->
       pure v4s {vEdit = maybe (Just (RampEdit (vRamp v4s) 0)) (const Nothing) (vEdit v4s)}
@@ -861,6 +879,11 @@ stepView st window v00 = do
         v6 <- if fmap jobMode (vJob v5) == Just Surfaces then restart st v5 else pure v5
         resendSlice v6
     _ -> pure v4s
+  -- a loaded view, taken on last so nothing in this frame (the camera
+  -- update, above all) writes over it; the config window sends its job
+  -- first, which was taken at the top of this frame or an earlier one
+  loaded <- atomicModifyIORef' (pendingView st) (\p -> (Nothing, p))
+  maybe (pure v5) (\wv -> applyView st wv v5) loaded
 
 -- | Ctrl held: the mouse turns, and the wheel or a middle drag sizes,
 -- the zoom box, or with Shift (or when there is no zoom box) the slice.
@@ -913,6 +936,65 @@ showFactor :: Double -> String
 showFactor f
   | abs (f - fromIntegral (round f :: Int)) < 0.05 = printf "%.0f" f
   | otherwise = printf "%.1f" f
+
+-- * Saving and loading the view ------------------------------------------
+
+-- | This window's part of the saved state. While the camera is gliding
+-- to a zoom, where it is going.
+viewState :: View -> WindowView
+viewState v =
+  WindowView
+    { wvCamera = CamState (fromFloat (orbitYaw cam)) (fromFloat (orbitPitch cam)) (fromFloat dist)
+    , wvCentre = centre
+    , wvZoom = [RegionState (rgCentre r) (rgHalf r) (rgRot r) | r <- reverse (vZoom v)]
+    , wvZoomBox = vFocus v
+    , wvZoomBoxAxes = vFocusRot v
+    , wvZoomFactor = vZoomFactor v
+    , wvBrightness = fromFloat (vBrightness v)
+    , wvShowBox = vShowCube v
+    , wvShowStars = vShowStars v
+    , wvRamp = [(fromFloat r, fromFloat g, fromFloat b) | RGB r g b <- vRamp v]
+    , wvSlice = vSlice v
+    }
+  where
+    cam = vCam v
+    (centre, dist) = fromMaybe (vCentre v, orbitDist cam) (vGoal v)
+
+-- | Write the view for the config window: to a side file first, then
+-- renamed, so it never reads half of it.
+writeView :: View -> FilePath -> IO ()
+writeView v path = do
+  r <- try (writeFile (path ++ ".part") (show (viewState v)) >> renameFile (path ++ ".part") path)
+  case r of
+    Left (e :: IOException) -> putStrLn ("MGS: could not write the view for saving: " ++ show e)
+    Right () -> pure ()
+
+-- | Take on a loaded view: camera, zoom regions, zoom box, colours and
+-- slice. The zoom is recomputed, and an open (or new) slice window
+-- shows the slice.
+applyView :: Shared -> WindowView -> View -> IO View
+applyView st wv v = do
+  let CamState yaw pitch dist = wvCamera wv
+      stops = [RGB (realToFrac r) (realToFrac g) (realToFrac b) | (r, g, b) <- wvRamp wv]
+      v' =
+        v
+          { vCam = OrbitCam (realToFrac yaw) (realToFrac pitch) (realToFrac dist)
+          , vCentre = wvCentre wv
+          , vGoal = Nothing
+          , vZoom = reverse [Region c h r | RegionState c h r <- wvZoom wv]
+          , vFocus = wvZoomBox wv
+          , vFocusRot = wvZoomBoxAxes wv
+          , vZoomFactor = max 1 (min maxFactor (wvZoomFactor wv))
+          , vBrightness = realToFrac (wvBrightness wv)
+          , vShowCube = wvShowBox wv
+          , vShowStars = wvShowStars wv
+          , vRamp = if length stops >= 2 then stops else vRamp v
+          , vEdit = Nothing
+          , vSlice = wvSlice wv
+          , vSliceDirty = False
+          }
+  v'' <- restart st v'
+  if isJust (wvSlice wv) then sendSlice v'' else pure v''
 
 -- | Show a message in the status area for a few seconds.
 note :: String -> View -> View
