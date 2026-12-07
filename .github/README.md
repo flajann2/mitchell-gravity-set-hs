@@ -159,7 +159,9 @@ Zooming recomputes the field inside a smaller region at the full detail, so each
 
 - **Left-click the set** to place the zoom box (yellow) where the mouse ray meets it: on the solid shell in Surfaces mode, on the brightest boundary along the ray in Volume mode (the first basin boundary when colouring by star). Click again to move it. It needs the finished final pass of the current region; while that is still computing, the status area says so.
 - **Zoom in** (key `Z`) computes the region inside the box and glides the camera in. With no box placed, it zooms on the centre of the current region.
-- **Smaller** / **Larger** (keys `[` and `]`) set the box size, and so the magnification of the next zoom: x2, x4 (the default), x8 or x16.
+- **Smaller** / **Larger** (keys `[` and `]`) halve or double the box size, and so the magnification of the next zoom (x4 to start).
+- **Ctrl + mouse movement** turns the zoom box: moving across the screen turns it about the camera's up direction, up and down about its right, as if dragging its near side. The zoom then goes into the turned region, so you can line a cut up with the structure. Ticks from the box's centre show its axes.
+- **Ctrl + wheel** or **Ctrl + middle-drag** sizes the box smoothly (wheel up or dragging up makes it bigger). The camera stays still while Ctrl is held.
 - **Zoom out** (key `X`) goes back one zoom; **Whole set** (key `R`) goes back to the start.
 
 Zooms stack, and the status line shows the total magnification. Changing the stars or field parameters keeps the zoom, so you can raise the iteration limit while zoomed in, which deep zooms often need (as with the Mandelbrot set).
@@ -169,6 +171,8 @@ The graphics card computes in single precision, which can no longer tell neighbo
 ### 2D slices
 
 **2D slice** (key `P`) takes a flat cut through the set and shows it in the slice window. The plane faces the camera, so orbit to the angle you want first. It passes through the zoom box if one is placed (and is the box's size), or else through the centre of the current region (and is that region's size). The MGS window outlines the last slice in cyan. Press `P` again to take another; the slice window shows the new one.
+
+**Ctrl + Shift** with the mouse turns the slice, and with the wheel or a middle drag sizes it, the same way as the zoom box; the slice window follows as you go. With no zoom box placed, Ctrl alone does it.
 
 The slice is computed straight from the gravity at the slice window's own pixel resolution, not sampled from the 3D grid, so it is as sharp as the window and can be explored on its own. It is computed on the graphics card while single precision can tell its pixels apart, and deeper than that on the CPU in double precision; the second line of the window says which.
 
