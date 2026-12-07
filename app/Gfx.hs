@@ -37,6 +37,7 @@ module Gfx
   , unloadSurface
   , drawSurface
   , drawSurfaceAt
+  , drawSurfaceOriented
   , opaqueSurfaces
   , Slices (..)
   , uploadSlices
@@ -71,6 +72,9 @@ module Gfx
   , mouseDelta
   , leftDown
   , rightDown
+  , middleDown
+  , ctrlDown
+  , shiftDown
   , text
   , button
   , cubeKeyPressed
@@ -107,6 +111,7 @@ import Raylib.Core
   , setShaderValue
   , setShaderValueV
   , isMouseButtonDown
+  , isKeyDown
   , isKeyPressed
   , isMouseButtonPressed
   , setConfigFlags
@@ -170,6 +175,7 @@ import Raylib.Util.RLGL
   , rlUnloadVertexBuffer
   )
 
+import MGS.Rotation
 import MGS.Vec (V3 (..), cross, dot, normalize, (*^), (^+^), (^-^))
 import Palette (RGB (..), clamp01, maxRampStops)
 import qualified Palette as P
@@ -477,6 +483,17 @@ drawSurface mat s = drawMesh (surfMesh s) mat matrixIdentity
 -- the centre of the region they were computed for (single-precision
 -- floats lose a deep zoom's detail far from the origin), and drawn
 -- relative to the camera's centre, so this is the difference of the two.
+-- | Draw a surface turned by a rotation (about its own origin) and then
+-- moved by an offset: for a zoom region at any orientation.
+drawSurfaceOriented :: SurfaceMaterial -> Rot -> V3 -> Surface -> IO ()
+drawSurfaceOriented mat (Rot (V3 ax ay az) (V3 bx by bz) (V3 cx cy cz)) (V3 tx ty tz) s =
+  drawMesh
+    (surfMesh s)
+    mat
+    (Matrix (f ax) (f bx) (f cx) (f tx) (f ay) (f by) (f cy) (f ty) (f az) (f bz) (f cz) (f tz) 0 0 0 1)
+  where
+    f = realToFrac :: Double -> Float
+
 drawSurfaceAt :: SurfaceMaterial -> V3 -> Surface -> IO ()
 drawSurfaceAt mat (V3 x y z) s =
   drawMesh (surfMesh s) mat (matrixTranslate (realToFrac x) (realToFrac y) (realToFrac z))
@@ -575,24 +592,29 @@ orbitDragging = isMouseButtonDown MouseButtonRight
 -- k times as bright, for at most 128: same picture, a fraction of the
 -- work, so dragging stays smooth on fine grids.
 --
--- The slices' corners are in world space; @off@ (the camera's centre in
--- the world) is taken off them in double precision before they become
--- floats, so a deep zoom far from the origin keeps its detail. @eye@ is
--- the camera position relative to that centre.
-drawVolume :: VolumeShader -> Bool -> V3 -> V3 -> Slices -> IO ()
-drawVolume (VolumeShader sh) quick eye off s = do
-  let cornerLo = slLo s ^-^ off
-      cornerHi = slHi s ^-^ off
-      V3 x0 y0 z0 = cornerLo
-      V3 x1 y1 z1 = cornerHi
+-- The slices' corners are in the region's own frame: a box turned by
+-- @rot@ about its centre. Each vertex is turned and moved so it is
+-- relative to @off@ (the camera's centre in the world), in double
+-- precision before it becomes a float, so a deep zoom far from the
+-- origin keeps its detail. @eye@ is the camera position relative to
+-- that centre.
+drawVolume :: VolumeShader -> Bool -> V3 -> V3 -> Rot -> Slices -> IO ()
+drawVolume (VolumeShader sh) quick eye off rot s = do
+  let V3 x0 y0 z0 = slLo s
+      V3 x1 y1 z1 = slHi s
+      centre = 0.5 *^ (slLo s ^+^ slHi s)
       n = slN s
-      V3 dx dy dz = eye ^-^ 0.5 *^ (cornerLo ^+^ cornerHi)
+      -- the eye in the region's frame, relative to its centre
+      V3 dx dy dz = unrotate rot (eye ^-^ (centre ^-^ off))
       half lo hi = (hi - lo) / (2 * fromIntegral (n - 1))
       (hx, hy, hz) = (half x0 x1, half y0 y1, half z0 z1)
       (ax0, ax1, ay0, ay1, az0, az1) = (x0 - hx, x1 + hx, y0 - hy, y1 + hy, z0 - hz, z1 + hz)
       at lo hi k = lo + (hi - lo) * fromIntegral k / fromIntegral (n - 1)
       f = realToFrac :: Double -> Float
-      vtx u v x y z = rlTexCoord2f u v >> rlVertex3f (f x) (f y) (f z)
+      vtx u v x y z = do
+        let V3 px py pz = rotate rot (V3 x y z ^-^ centre) ^+^ (centre ^-^ off)
+        rlTexCoord2f u v
+        rlVertex3f (f px) (f py) (f pz)
       step = if quick then max 1 (n `div` 128) else 1
       every :: [a] -> [a]
       every xs = [x | (ix, x) <- zip [0 :: Int ..] xs, ix `mod` step == 0]
@@ -896,9 +918,12 @@ mouseDelta = do
   Vector2 x y <- getMouseDelta
   pure (x, y)
 
-leftDown, rightDown :: IO Bool
+leftDown, rightDown, middleDown, ctrlDown, shiftDown :: IO Bool
 leftDown = isMouseButtonDown MouseButtonLeft
 rightDown = isMouseButtonDown MouseButtonRight
+middleDown = isMouseButtonDown MouseButtonMiddle
+ctrlDown = (||) <$> isKeyDown KeyLeftControl <*> isKeyDown KeyRightControl
+shiftDown = (||) <$> isKeyDown KeyLeftShift <*> isKeyDown KeyRightShift
 
 -- | A picture on the GPU: a texture id and its size in pixels.
 data ImageTex = ImageTex

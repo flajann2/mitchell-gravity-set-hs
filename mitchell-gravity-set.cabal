@@ -57,6 +57,7 @@ library
     MGS.Field
     MGS.March
     MGS.Physics
+    MGS.Rotation
     MGS.Simulation
     MGS.Slice
     MGS.Surface

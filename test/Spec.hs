@@ -14,6 +14,7 @@ import MGS.Field
 import MGS.March
 import MGS.Physics
 import MGS.Simulation
+import MGS.Rotation
 import MGS.Slice
 import MGS.Surface
 import MGS.Vec
@@ -295,6 +296,37 @@ main = hspec $ do
         )
         [(0, 0, 0), (4, 1, 2), (2, 2, 2), (4, 4, 4)]
       fieldAt f (5, 0, 0) `shouldBe` Nothing
+
+  describe "MGS.Rotation" $ do
+    let r = orthonormalize (compose (axisRot (normalize (V3 1 2 3)) 0.7) (axisRot (V3 0 1 0) (-1.3)))
+    it "undoes itself" $
+      property $ \(x, y, z) ->
+        let p = V3 x y z in approxV (unrotate r (rotate r p)) p && approxV (rotate r (unrotate r p)) p
+    it "keeps lengths and handedness" $ do
+      let Rot a b c = r
+      norm a `shouldSatisfy` approx 1
+      dot a b `shouldSatisfy` approx 0
+      approxV (cross a b) c `shouldBe` True
+    it "turns a quarter about z as expected" $
+      approxV (rotate (axisRot (V3 0 0 1) (pi / 2)) (V3 1 0 0)) (V3 0 1 0) `shouldBe` True
+    it "gives the same escape when the stars are turned instead of the region" $ do
+      -- a quarter turn about z, written exactly: only swaps and sign
+      -- changes, so the trajectories match to rounding (the sums come in
+      -- a different order)
+      let q = Rot (V3 0 1 0) (V3 (-1) 0 0) (V3 0 0 1)
+          c = V3 3 (-2) 5
+          toLoc p = c ^+^ unrotate q (p ^-^ c)
+          stars = defaultArrangement Tetrahedron
+          turned = [Star m (toLoc p) | Star m p <- stars]
+          escape ss p = escapeAndClosest fp0 ss (centerOfMass ss) (PosVel p zeroV)
+      mapM_
+        ( \p -> do
+            let (t1, b1) = escape turned (toLoc p)
+                (t0, b0) = escape stars p
+            b1 `shouldBe` b0
+            abs (t1 - t0) `shouldSatisfy` (< 1e-9 * max 1 t0)
+        )
+        [V3 10 20 30, V3 (-40) 5 12, V3 0 0 0, V3 55 (-60) 1]
 
   describe "MGS.Slice" $ do
     let stars = defaultArrangement Tetrahedron

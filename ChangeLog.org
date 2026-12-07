@@ -2,6 +2,12 @@
 
 ** Unreleased
 
+   + Turn and size the zoom box and the 2D slice: Ctrl with the mouse
+     turns, Ctrl with the wheel or a middle drag sizes (add Shift for
+     the slice). Turned zoom regions are computed by turning the stars
+     into the region's frame, so the field stays an axis-aligned grid;
+     surfaces and volumes are drawn turned back. New library module
+     =MGS.Rotation=.
    + Deep zoom in the MGS window, in Volume and Surfaces mode: left-click
      the set to place a zoom box, Z to recompute the field inside it at
      full detail; zooms stack (X out, R back to the whole set), with

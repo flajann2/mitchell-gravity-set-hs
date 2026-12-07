@@ -20,6 +20,13 @@
 -- was computed for, and the camera orbits a centre in the world, so
 -- single-precision floats on the GPU keep their detail deep in.
 --
+-- Holding Ctrl turns the zoom box as the mouse moves, and Ctrl with the
+-- wheel (or a middle drag) sizes it; with Shift as well, the same go to
+-- the 2D slice. A turned region is computed by turning the stars the
+-- other way about its centre (gravity doesn't care which way is up),
+-- so the field is still an axis-aligned grid, and its geometry is drawn
+-- turned back.
+--
 -- P takes a 2D slice: the plane facing the camera, through the zoom box
 -- (or the centre), computed at full pixel resolution in a third window
 -- ('SliceView', @mgs --slice@), which can be zoomed further on its own.
@@ -48,7 +55,7 @@ import Control.Monad (forM_, void, when)
 import Data.IORef
 import Data.List (maximumBy, sortOn)
 import Data.Ord (comparing)
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import qualified Data.Vector.Storable as VS
 import qualified Data.Vector.Unboxed as VU
 import Data.Bits (shiftL, (.|.))
@@ -70,6 +77,7 @@ import MGS.Config
 import MGS.Field
 import MGS.March
 import MGS.Physics
+import MGS.Rotation
 import MGS.Slice
 import MGS.Surface
 import MGS.Vec
@@ -88,8 +96,9 @@ data Chunk = Chunk
   , chCount :: !Int
   -- ^ how many surfaces this pass has
   , chSolid :: !Bool
-  , chBox :: !Bounds
-  -- ^ the region it was computed for; vertices are relative to its centre
+  , chRegion :: !Region
+  -- ^ the region it was computed for; vertices are relative to its
+  -- centre, in its turned frame
   , chPieces :: [VS.Vector Word32]
   -- ^ its vertices packed for the GPU as in 'uploadSurface', in pieces
   }
@@ -104,6 +113,8 @@ data VolChunk = VolChunk
   , vcAxis :: !Int
   -- ^ 0, 1, 2 for slices across x, y, z
   , vcBox :: !Bounds
+  -- ^ in the region's turned frame
+  , vcRegion :: !Region
   , vcEscape :: !Bool
   -- ^ escape-time data for the ramp shader, rather than baked colours
   , vcPixels :: !(VS.Vector Word32)
@@ -125,7 +136,7 @@ data VolStaging = VolStaging
 data Staging = Staging
   { stKey :: !(Int, Int)
   -- ^ job and grid size
-  , stBox :: !Bounds
+  , stRegion :: !Region
   , stTris :: !Int
   , stSurfaces :: [(Int, Bool, Maybe Surface)]
   }
@@ -168,13 +179,20 @@ data View = View
   -- ^ a field being computed on the graphics card
   , vShowCube :: !Bool
   -- ^ draw the +-100 reference cube (or, zoomed in, the zoom region)?
-  , vZoom :: [Bounds]
+  , vZoom :: [Region]
   -- ^ the zoom regions entered, newest first; empty for the whole set
   , vFocus :: Maybe V3
   -- ^ where the zoom box sits (placed by a left click on the set)
-  , vZoomFactor :: !Int
-  -- ^ how much the next zoom magnifies: 2, 4, 8 or 16
-  , vShownBox :: Maybe Bounds
+  , vFocusRot :: !Rot
+  -- ^ how the zoom box is turned (Ctrl and the mouse)
+  , vZoomFactor :: !Double
+  -- ^ how much the next zoom magnifies (the box is the region's size
+  -- divided by this): [ ] halve and double it, Ctrl and the wheel or a
+  -- middle drag change it smoothly
+  , vSliceDirty :: !Bool
+  -- ^ the slice has been turned or sized but not yet sent
+  , vSliceSentAt :: !Double
+  , vShownBox :: Maybe Region
   -- ^ the region of the geometry on screen (its coordinates are
   -- relative to this region's centre)
   , vCentre :: !V3
@@ -257,7 +275,10 @@ surfaceMain = do
           , vShowCube = True
           , vZoom = []
           , vFocus = Nothing
+          , vFocusRot = identityRot
           , vZoomFactor = 4
+          , vSliceDirty = False
+          , vSliceSentAt = 0
           , vShownBox = Nothing
           , vCentre = zeroV
           , vGoal = Nothing
@@ -341,8 +362,12 @@ watchdog st = do
 -- over as soon as it is packed and waiting for the GL thread to take it
 -- before packing the next. A stale worker still winding down may hand
 -- over a surface or two; the GL thread drops them by job number.
-worker :: MVar Handoff -> FieldCache -> MVar FieldRequest -> Bool -> [RGB] -> Int -> Bounds -> RenderJob -> IO ()
-worker out cache gpuQ useGpu stops jid box job = do
+worker :: MVar Handoff -> FieldCache -> MVar FieldRequest -> Bool -> [RGB] -> Int -> Region -> RenderJob -> IO ()
+worker out cache gpuQ useGpu stops jid region worldJob = do
+  -- everything here is in the region's own (turned) frame: the stars are
+  -- turned into it, and the box is axis-aligned there
+  let job = localJob region worldJob
+      box = regionBox region
   -- with the final field cached (the surfaces, colours or mode changed,
   -- say), skip most coarse passes, but still show one quick one first,
   -- so something appears at once even when the final pass is slow
@@ -363,18 +388,18 @@ worker out cache gpuQ useGpu stops jid box job = do
         -- each surface is built on demand from its index, so nothing
         -- holds on to one after it is handed over (a shared list of
         -- surfaces would keep every packed one alive until the pass ends)
-        let (count, surfaceAt) = computeLayers stops job (boxCentre box) field
+        let (count, surfaceAt) = computeLayers stops job (rgCentre region) field
         forM_ [0 .. count - 1] $ \si -> do
           let (solid, lazyPieces) = surfaceAt si
           pieces <- evaluate (force lazyPieces)
-          putMVar out (HSurface (Chunk jid d lastPass si count solid box pieces))
+          putMVar out (HSurface (Chunk jid d lastPass si count solid region pieces))
       Volume -> do
         voxels <- evaluate (volumeVoxels job field)
         forM_ [2, 0, 1] $ \axis -> do
           pixels <- evaluate (volumeStack axis d voxels)
-          putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) (jobColouring job == ByEscape) pixels))
+          putMVar out (HVolume (VolChunk jid d lastPass axis (fieldBounds field) region (jobColouring job == ByEscape) pixels))
   where
-    finalDetail = last (refinements (effectiveDetail job))
+    finalDetail = last (refinements (effectiveDetail worldJob))
 
 -- | Surfaces mode goes no finer than this: marching 134 million cells
 -- (512 per side) for several surfaces can make tens of millions of
@@ -445,13 +470,49 @@ boxHalf (Bounds (V3 x0 _ _) (V3 x1 _ _)) = (x1 - x0) / 2
 boxAround :: V3 -> Double -> Bounds
 boxAround c h = Bounds (c ^-^ V3 h h h) (c ^+^ V3 h h h)
 
+-- | A cubic region of space at any orientation: centre, half the side,
+-- and how it is turned (its axes in the world).
+data Region = Region
+  { rgCentre :: !V3
+  , rgHalf :: !Double
+  , rgRot :: !Rot
+  }
+  deriving (Eq, Show)
+
+-- | The region's box in its own frame (axis-aligned there).
+regionBox :: Region -> Bounds
+regionBox r = boxAround (rgCentre r) (rgHalf r)
+
+-- | From the world into the region's frame, and back. Both turn about
+-- the region's centre, which stays put.
+toLocal, toWorld :: Region -> V3 -> V3
+toLocal r p = rgCentre r ^+^ unrotate (rgRot r) (p ^-^ rgCentre r)
+toWorld r q = rgCentre r ^+^ rotate (rgRot r) (q ^-^ rgCentre r)
+
+-- | The job as seen from the region's frame: its stars turned into it.
+-- Gravity has no preferred direction, so the field of the turned stars
+-- over the axis-aligned box is the field over the turned region.
+localJob :: Region -> RenderJob -> RenderJob
+localJob r job
+  | rgRot r == identityRot = job
+  | otherwise = job {jobStars = [Star m (toLocal r p) | Star m p <- jobStars job]}
+
+wholeRegion :: RenderJob -> Region
+wholeRegion job = let b = fieldBox job in Region (boxCentre b) (boxHalf b) identityRot
+
 -- | The region being computed: the newest zoom, or the whole set.
-currentBox :: View -> RenderJob -> Bounds
-currentBox v job = fromMaybe (fieldBox job) (listToMaybe (vZoom v))
+currentRegion :: View -> RenderJob -> Region
+currentRegion v job = fromMaybe (wholeRegion job) (listToMaybe (vZoom v))
 
 -- | How far in we are, as a magnification of the whole set.
 zoomLevel :: View -> RenderJob -> Double
-zoomLevel v job = boxHalf (fieldBox job) / boxHalf (currentBox v job)
+zoomLevel v job = rgHalf (wholeRegion job) / rgHalf (currentRegion v job)
+
+-- | The zoom box: where the next zoom goes.
+focusRegion :: View -> RenderJob -> Maybe Region
+focusRegion v job = do
+  p <- vFocus v
+  pure (Region p (rgHalf (currentRegion v job) / vZoomFactor v) (vFocusRot v))
 
 -- | Where to compute the field: a cube around the centre of mass that
 -- reaches just past the escape radius on every side. Everything outside
@@ -630,9 +691,15 @@ stepView st window v00 = do
   closed <- readIORef (inputClosed st)
   when closed exitSuccess
   -- the wheel's range follows the zoom (and never snaps the camera)
-  let half = realToFrac (maybe 210 (boxHalf . currentBox v0) (vJob v0)) :: Float
+  let half = realToFrac (maybe 210 (rgHalf . currentRegion v0) (vJob v0)) :: Float
       d0 = orbitDist (vCam v0)
-  camIn <- updateOrbitWithin (min d0 (0.25 * half)) (max d0 (25 * half)) (vCam v0)
+  -- with Ctrl held, the mouse and wheel turn and size the zoom box or
+  -- slice instead, and the camera stays put
+  ctrl <- ctrlDown
+  camIn <-
+    if ctrl
+      then pure (vCam v0)
+      else updateOrbitWithin (min d0 (0.25 * half)) (max d0 (25 * half)) (vCam v0)
   -- glide towards a new zoom region: centre and distance close in
   -- together, a fifth of the way each frame
   let (cam, centre, goal) = case vGoal v0 of
@@ -686,7 +753,7 @@ stepView st window v00 = do
     (Just vol, Just a) -> do
       let k = ((cam, centre), round sw, round sh, dragNow, take 1 (slZ vol), liveStops)
       when (Just k /= vAccumKey v2) $
-        accumulate a cam (drawVolume (vVolShader v2) dragNow (camPos cam) centre vol)
+        accumulate a cam (drawVolume (vVolShader v2) dragNow (camPos cam) centre (maybe identityRot rgRot (vShownBox v2)) vol)
       pure (Just k)
     _ -> pure Nothing
   let v3' =
@@ -706,9 +773,10 @@ stepView st window v00 = do
   let onUi (mx, my) =
         (mx >= sw - 140 && my <= 330)
           || (isJust (vEdit v3') && mx >= 20 && mx <= 360 && my >= 80 && my <= 520)
-  v3 <- case click of
+  v3c <- case click of
     Just m | not (onUi m) -> placeFocus st (pickRay cam (sw, sh) m) v3'
     _ -> pure v3'
+  v3 <- if ctrl then manipulate v3c else pure v3c
 
   -- plain black behind the set: no sky gradient, nebulae or
   -- background stars here, so nothing competes with the glow
@@ -740,7 +808,7 @@ stepView st window v00 = do
     text (printf "Brightness x%.2f" (vBrightness v3)) bx 108 12 textColour
     lb <- slider bx 124 120 14 (-2) 3 (logBase 2 (vBrightness v3))
     -- zooming and slicing
-    zi <- button bx 150 120 26 (printf "Zoom in x%d (Z)" (vZoomFactor v3))
+    zi <- button bx 150 120 26 (printf "Zoom in x%s (Z)" (showFactor (vZoomFactor v3)))
     zo <- button bx 182 120 26 "Zoom out (X)"
     zr <- button bx 214 120 26 "Whole set (R)"
     text "Zoom box  [  ]" bx 248 12 textColour
@@ -759,8 +827,8 @@ stepView st window v00 = do
           , vZoomFactor =
               -- a smaller box zooms in further
               if smB || lbK
-                then min 16 (vZoomFactor v3 * 2)
-                else if lgB || rbK then max 2 (vZoomFactor v3 `div` 2) else vZoomFactor v3
+                then min maxFactor (vZoomFactor v3 * 2)
+                else if lgB || rbK then max 1 (vZoomFactor v3 / 2) else vZoomFactor v3
           }
   v4z <-
     if ziB || zK
@@ -769,7 +837,13 @@ stepView st window v00 = do
         if zoB || xK
           then zoomOut st v4
           else if zrB || rK then zoomReset st v4 else pure v4
-  v4s <- if slB || pK then takeSlice v4z else pure v4z
+  v4p <- if slB || pK then takeSlice v4z else pure v4z
+  -- a turned or resized slice goes to the slice window a few times a
+  -- second while Ctrl is held, and once more when it is let go
+  v4s <-
+    if vSliceDirty v4p && (not ctrl || now - vSliceSentAt v4p > 0.25)
+      then (\v -> v {vSliceDirty = False, vSliceSentAt = now}) <$> sendSlice v4p
+      else pure v4p
   case (dialog, vEdit v4s) of
     -- the button opens it (or closes it again)
     _ | coloursClick ->
@@ -788,6 +862,58 @@ stepView st window v00 = do
         resendSlice v6
     _ -> pure v4s
 
+-- | Ctrl held: the mouse turns, and the wheel or a middle drag sizes,
+-- the zoom box, or with Shift (or when there is no zoom box) the slice.
+-- Turns follow the mouse as if dragging the near side: across the
+-- screen about the camera's up, up and down about its right.
+manipulate :: View -> IO View
+manipulate v = do
+  shift <- shiftDown
+  (dx, dy) <- mouseDelta
+  wheel <- mouseWheel
+  mid <- middleDown
+  let eye = camPos (vCam v)
+      fwd = normalize (negateV eye)
+      r0 = cross fwd (V3 0 1 0)
+      right = if norm r0 < 1e-9 then V3 1 0 0 else normalize r0
+      up = cross right fwd
+      turning = not mid && (dx /= 0 || dy /= 0)
+      turn = compose (axisRot up (realToFrac dx * 0.01)) (axisRot right (realToFrac dy * 0.01))
+      -- wheel up or a middle drag upwards makes it bigger
+      grow =
+        1.1 ** realToFrac wheel
+          * (if mid then exp (negate (realToFrac dy) * 0.01) else 1) :: Double
+      onSlice = isJust (vSlice v) && (shift || isNothing (vFocus v))
+  pure $
+    if onSlice
+      then case vSlice v of
+        Just pl | turning || grow /= 1 ->
+          let Rot u' v' _ = orthonormalize (Rot (rotate t (spU pl)) (rotate t (spV pl)) zeroV)
+              t = if turning then turn else identityRot
+           in v
+                { vSlice = Just pl {spU = u', spV = v', spHalf = spHalf pl * grow}
+                , vSliceDirty = True
+                }
+        _ -> v
+      else
+        if isJust (vFocus v)
+          then
+            v
+              { vFocusRot = if turning then orthonormalize (compose turn (vFocusRot v)) else vFocusRot v
+              , vZoomFactor = max 1 (min maxFactor (vZoomFactor v / grow))
+              }
+          else v
+
+-- | The deepest single zoom step: a box this many times smaller.
+maxFactor :: Double
+maxFactor = 10000
+
+-- | A zoom factor for a button: x4, x2.5.
+showFactor :: Double -> String
+showFactor f
+  | abs (f - fromIntegral (round f :: Int)) < 0.05 = printf "%.0f" f
+  | otherwise = printf "%.1f" f
+
 -- | Show a message in the status area for a few seconds.
 note :: String -> View -> View
 note msg v = v {vNote = Just (msg, vFrameT v + 4)}
@@ -801,12 +927,22 @@ placeFocus st (eye, dir) v = case vJob v of
   Nothing -> pure v
   Just job -> do
     cached <- readIORef (fieldCache st)
-    let box = currentBox v job
-    case [f | (_, f) <- cached, fieldBounds f == box] of
+    let region = currentRegion v job
+        ljob = localJob region job
+        box = regionBox region
+        rot = rgRot region
+    case [f | ((stars, _, _, b), f) <- cached, b == box, stars == jobStars ljob] of
       [] -> pure (note "Still computing this region; click again when it has finished." v)
-      (f : _) -> case pickInField job f (vCentre v ^+^ eye, dir) of
+      -- the ray goes into the region's frame, and the point comes back
+      (f : _) -> case pickInField ljob f (toLocal region (vCentre v ^+^ eye), unrotate rot dir) of
         Nothing -> pure (note "Nothing of the set under the mouse there." v)
-        Just p -> pure v {vFocus = Just p}
+        Just p ->
+          pure
+            v
+              { vFocus = Just (toWorld region p)
+              , -- a new box starts square to the region; a moved one keeps its turn
+                vFocusRot = if isJust (vFocus v) then vFocusRot v else rot
+              }
 
 -- | Recompute inside the zoom box (or around the centre if none was
 -- placed), magnified by the zoom factor, and glide the camera in.
@@ -814,35 +950,47 @@ zoomIn :: Shared -> View -> IO View
 zoomIn st v = case vJob v of
   Nothing -> pure v
   Just job -> do
-    let cur = currentBox v job
-        h = boxHalf cur / fromIntegral (vZoomFactor v)
-        c = fromMaybe (boxCentre cur) (vFocus v)
-        box = boxAround c h
+    let cur = currentRegion v job
+        new = fromMaybe (Region (rgCentre cur) (rgHalf cur / vZoomFactor v) (rgRot cur)) (focusRegion v job)
+        h = rgHalf new
     if h < 1e-9
       then pure (note "That is as deep as double precision goes." v)
       else
         restart
           st
-          (glideTo c (framing False h) v)
-            { vZoom = box : vZoom v
+          (glideTo (rgCentre new) (framing False h) v)
+            { vZoom = new : vZoom v
             , vFocus = Nothing
+            , vFocusRot = rgRot new
             }
 
 -- | Back out to the previous region.
 zoomOut :: Shared -> View -> IO View
 zoomOut st v = case (vJob v, vZoom v) of
   (Just job, _ : rest) -> do
-    let outer = fromMaybe (fieldBox job) (listToMaybe rest)
-    restart st (glideTo (boxCentre outer) (framing (null rest) (boxHalf outer)) v) {vZoom = rest, vFocus = Nothing}
+    let outer = fromMaybe (wholeRegion job) (listToMaybe rest)
+    restart
+      st
+      (glideTo (rgCentre outer) (framing (null rest) (rgHalf outer)) v)
+        { vZoom = rest
+        , vFocus = Nothing
+        , vFocusRot = rgRot outer
+        }
   _ -> pure v
 
 -- | Back to the whole set.
 zoomReset :: Shared -> View -> IO View
 zoomReset st v = case (vJob v, vZoom v) of
   (Just job, _ : _) -> do
-    let whole = fieldBox job
-    restart st (glideTo (boxCentre whole) (framing True (boxHalf whole)) v) {vZoom = [], vFocus = Nothing}
-  _ -> pure v {vFocus = Nothing}
+    let whole = wholeRegion job
+    restart
+      st
+      (glideTo (rgCentre whole) (framing True (rgHalf whole)) v)
+        { vZoom = []
+        , vFocus = Nothing
+        , vFocusRot = identityRot
+        }
+  _ -> pure v {vFocus = Nothing, vFocusRot = identityRot}
 
 -- | Start the camera gliding to a new centre and distance.
 glideTo :: V3 -> Float -> View -> View
@@ -926,13 +1074,13 @@ takeSlice :: View -> IO View
 takeSlice v = case vJob v of
   Nothing -> pure v
   Just job -> do
-    let cur = currentBox v job
-        (c, h) = case vFocus v of
-          Just p -> (p, boxHalf cur / fromIntegral (vZoomFactor v))
-          Nothing -> (vCentre v, boxHalf cur)
+    let cur = currentRegion v job
+        (c, h) = case focusRegion v job of
+          Just f -> (rgCentre f, rgHalf f)
+          Nothing -> (vCentre v, rgHalf cur)
         -- facing the camera: as if seen from the camera's direction
         plane = planeFacing (c ^+^ camPos (vCam v)) c h
-    sendSlice v {vSlice = Just plane}
+    sendSlice v {vSlice = Just plane, vSliceDirty = False}
 
 -- | If a slice is showing, send it again with the current stars, field
 -- and colours (after the config window changed them, say).
@@ -995,7 +1143,7 @@ restart st v = case vJob v of
     let rid = vRuns v + 1
     tid <-
       forkIO
-        (worker (handoff st) (fieldCache st) (gpuRequests st) (gpuAvailable (vGpu v)) (vRamp v) rid (currentBox v job) job)
+        (worker (handoff st) (fieldCache st) (gpuRequests st) (gpuAvailable (vGpu v)) (vRamp v) rid (currentRegion v job) job)
     pure v {vRuns = rid, vJobId = rid, vWorker = Just tid, vBusy = True}
 
 -- | Advance graphics-card field work: start on the worker's request if
@@ -1034,7 +1182,7 @@ receive v ch
         Just s | stKey s == key -> pure s
         old -> do
           mapM_ (unloadStaged . stSurfaces) old
-          pure (Staging key (chBox ch) 0 [])
+          pure (Staging key (chRegion ch) 0 [])
       surf <- uploadSurface (chPieces ch)
       let tris = stTris staging + sum [VS.length p `div` wordsPerTri | p <- chPieces ch]
           staged = (chIndex ch, chSolid ch, surf) : stSurfaces staging
@@ -1047,7 +1195,7 @@ receive v ch
             v
               { vVolume = Nothing
               , vSurfaces = [(solid, s) | (_, solid, Just s) <- sortOn (\(ix, _, _) -> ix) staged]
-              , vShownBox = Just (stBox staging)
+              , vShownBox = Just (stRegion staging)
               , vShown = Just (chDetail ch, tris)
               , vBusy = not (chLastPass ch)
               , vStaging = Nothing
@@ -1121,7 +1269,7 @@ finishStack v staging vc ids = do
           pure
             v
               { vVolume = Just (Slices lo hi n xs ys zs (vcEscape vc))
-              , vShownBox = Just (vcBox vc)
+              , vShownBox = Just (vcRegion vc)
               , vSurfaces = []
               , vShown = Just (n, 0)
               , vBusy = not (vcLastPass vc)
@@ -1137,6 +1285,19 @@ background = rgb 0 0 0
 gridColour = rgb 70 70 110
 textColour = rgb 220 220 220
 
+-- | The twelve edges of a region, turned as it is.
+regionWires :: (V3 -> V3) -> Region -> Color -> IO ()
+regionWires rel r colour =
+  forM_ edges $ \(a, b) -> line3D (corner a) (corner b) colour
+  where
+    h = rgHalf r
+    corner (x, y, z) = rel (rgCentre r ^+^ rotate (rgRot r) (V3 (x * h) (y * h) (z * h)))
+    signs = [-1, 1]
+    edges =
+      [((-1, y, z), (1, y, z)) | y <- signs, z <- signs]
+        ++ [((x, -1, z), (x, 1, z)) | x <- signs, z <- signs]
+        ++ [((x, y, -1), (x, y, 1)) | x <- signs, y <- signs]
+
 -- | The scene, in camera space: everything is drawn relative to the
 -- point the camera orbits ('vCentre').
 drawView :: View -> IO ()
@@ -1146,13 +1307,15 @@ drawView v = do
   -- live in, or, zoomed in, the region being computed
   when (vShowCube v) $ case (vZoom v, vJob v) of
     ([], _) -> wireBox (rel zeroV) (2 * worldRange) gridColour
-    (_, Just job) -> let b = currentBox v job in wireBox (rel (boxCentre b)) (2 * boxHalf b) gridColour
+    (_, Just job) -> regionWires rel (currentRegion v job) gridColour
     _ -> pure ()
-  -- the zoom box, where the next zoom will go
-  forM_ ((,) <$> vFocus v <*> vJob v) $ \(p, job) -> do
-    let h = boxHalf (currentBox v job) / fromIntegral (vZoomFactor v)
-    wireBox (rel p) (2 * h) focusColour
-    let tick a = line3D (rel (p ^-^ (0.25 * h) *^ a)) (rel (p ^+^ (0.25 * h) *^ a)) focusColour
+  -- the zoom box, where the next zoom will go, with ticks along its axes
+  -- so its turn shows
+  forM_ (vJob v >>= focusRegion v) $ \f -> do
+    regionWires rel f focusColour
+    let p = rgCentre f
+        h = rgHalf f
+        tick a = line3D (rel p) (rel (p ^+^ (0.5 * h) *^ rotate (rgRot f) a)) focusColour
     mapM_ tick [V3 1 0 0, V3 0 1 0, V3 0 0 1]
   -- the last 2D slice taken
   forM_ (vSlice v) $ \pl -> do
@@ -1168,15 +1331,16 @@ drawView v = do
       starColour ix (Star m _) = if byBasin then basinColour ix else massColour m
       coloured = zip (zipWith starColour [0 ..] stars) stars
   forM_ coloured $ \(c, Star _ p) -> litSphere light (rel p) 2.5 c
-  -- surfaces are stored relative to their region's centre
-  let off = maybe zeroV (rel . boxCentre) (vShownBox v)
-  opaqueSurfaces $ mapM_ (drawSurfaceAt mat off . snd) (filter fst (vSurfaces v))
+  -- surfaces are stored relative to their region's centre, in its
+  -- turned frame
+  let (rot, off) = maybe (identityRot, zeroV) (\r -> (rgRot r, rel (rgCentre r))) (vShownBox v)
+  opaqueSurfaces $ mapM_ (drawSurfaceOriented mat rot off . snd) (filter fst (vSurfaces v))
   -- inner shells first, so the outer ones blend over them
-  translucentSurfaces $ mapM_ (drawSurfaceAt mat off . snd) (filter (not . fst) (vSurfaces v))
+  translucentSurfaces $ mapM_ (drawSurfaceOriented mat rot off . snd) (filter (not . fst) (vSurfaces v))
   -- without a float buffer, draw the volume straight in (it will be
   -- darker on fine grids: see 'Accum')
   case vAccum v of
-    Nothing -> mapM_ (drawVolume (vVolShader v) (vDragging v) (camPos (vCam v)) (vCentre v)) (vVolume v)
+    Nothing -> mapM_ (drawVolume (vVolShader v) (vDragging v) (camPos (vCam v)) (vCentre v) rot) (vVolume v)
     Just _ -> pure ()
   glowPass $ forM_ coloured $ \(c, Star _ p) -> glow (rel p) 2.5 0.8 c
 
@@ -1196,7 +1360,7 @@ hud v = do
               zoom =
                 if null (vZoom v) then "" else printf "Zoom x%s, " (showZoom (zoomLevel v job)) :: String
               cpu =
-                if jobGpu job && not (gpuPrecise (currentBox v job) (effectiveDetail job))
+                if jobGpu job && not (gpuPrecise (regionBox (currentRegion v job)) (effectiveDetail job))
                   then " (on the CPU: too deep for the graphics card's precision)"
                   else "" :: String
            in printf "%sGrid %d, %s%s%s%s" zoom d what capped
@@ -1206,6 +1370,9 @@ hud v = do
   text
     "Right-drag: orbit. Wheel: camera. Left-click the set: place zoom box. Z / X / R: zoom in / out / whole set. [ ]: box size. P: 2D slice."
     14 36 14 (rgb 150 150 170)
+  text
+    "Ctrl + mouse: turn the zoom box.  Ctrl + wheel or middle-drag: size it.  Add Shift for the 2D slice."
+    14 96 14 (rgb 150 150 170)
   forM_ (vNote v) $ \(msg, _) -> text msg 14 76 16 focusColour
   -- where the frame time goes, to track down sluggishness
   let yesNo b = if b then "yes" else "no" :: String

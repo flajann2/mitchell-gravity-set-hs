@@ -222,9 +222,16 @@
     + *Zoom in* (key =Z=) computes the region inside the box and glides
       the camera in. With no box placed, it zooms on the centre of the
       current region.
-    + *Smaller* / *Larger* (keys =[= and =]=) set the box size, and so
-      the magnification of the next zoom: x2, x4 (the default), x8 or
-      x16.
+    + *Smaller* / *Larger* (keys =[= and =]=) halve or double the box
+      size, and so the magnification of the next zoom (x4 to start).
+    + *Ctrl + mouse movement* turns the zoom box: moving across the
+      screen turns it about the camera's up direction, up and down about
+      its right, as if dragging its near side. The zoom then goes into
+      the turned region, so you can line a cut up with the structure.
+      Ticks from the box's centre show its axes.
+    + *Ctrl + wheel* or *Ctrl + middle-drag* sizes the box smoothly
+      (wheel up or dragging up makes it bigger). The camera stays still
+      while Ctrl is held.
     + *Zoom out* (key =X=) goes back one zoom; *Whole set* (key =R=)
       goes back to the start.
 
@@ -248,6 +255,11 @@
     current region (and is that region's size). The MGS window outlines
     the last slice in cyan. Press =P= again to take another; the slice
     window shows the new one.
+
+    *Ctrl + Shift* with the mouse turns the slice, and with the wheel or
+    a middle drag sizes it, the same way as the zoom box; the slice
+    window follows as you go. With no zoom box placed, Ctrl alone does
+    it.
 
     The slice is computed straight from the gravity at the slice
     window's own pixel resolution, not sampled from the 3D grid, so it is
