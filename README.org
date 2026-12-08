@@ -17,8 +17,18 @@
    | Third      |          2001 | 2D, Qt Trolltech on Fedora Linux, C++      | Trolltech also revved its framework and broke the UI                  |
    | Fourth     |          2015 | 3D, Qt with Data Visualization, Linux, C++ | Qt yanked its Data Visualization out of Open Source.                  |
    | Fifth      |          2026 | 3D, Raylib, Haskell                        | Like Babylon 5, this one should stick. Fingers crossed!               |
+   + Zeroth -- did a Gravity Well Simulator back when I was 15 On the Apple II
+     A long time ago, after having mastered Calculus 2 years before, and also
+     having re-invented Euler Integration, as well as the vector math. Doing vectors
+     and numerical methods on the Apple II in AppleSoft BASIC? Yes, I was insane! No fractals
+     back then.
+
+     I think Mandelbrot around that time or a little later was still developing 
+     the understanding of Fractals amidst crude raster printer printouts
+     on paper. He later published an article in 1980. And it had
+     nothing to do with gravitation.
    + First -- Created it for the first time, inspired by a fellow colleague 
-     Chris Green, graphics engineer.
+     Chris Green, graphics engineer at Commodore Amiga.
    + Second -- Commodore had closed its doors and so I jumped on to Windows NT,
      which came out around the same time. MFC's later releases broke the GUI work
      I had already done.

@@ -8,15 +8,19 @@
 
 The Mitchell Gravity Set, 5th Generation. This has a long history:
 
-| Generation | When (approx) | Description                                | Remarks                                                               |
-|------------|---------------|--------------------------------------------|-----------------------------------------------------------------------|
-| First      | 1989          | 2D, Amiga, C                               | It produced "Fractal Gravity Critters".                               |
-| Second     | 1992          | 2D, MFC on Windows NT, C++                 | MFC revved its framework and broke all the hard work I did on the UI. |
-| Third      | 2001          | 2D, Qt Trolltech on Fedora Linux, C++      | Trolltech also revved its framework and broke the UI                  |
-| Fourth     | 2015          | 3D, Qt with Data Visualization, Linux, C++ | Qt yanked its Data Visualization out of Open Source.                  |
-| Fifth      | 2026          | 3D, Raylib, Haskell                        | Like Babylon 5, this one should stick. Fingers crossed!               |
+| Generation | When (approx) | Description | Remarks |
+|----|----|----|----|
+| First | 1989 | 2D, Amiga, C | It produced "Fractal Gravity Critters". |
+| Second | 1992 | 2D, MFC on Windows NT, C++ | MFC revved its framework and broke all the hard work I did on the UI. |
+| Third | 2001 | 2D, Qt Trolltech on Fedora Linux, C++ | Trolltech also revved its framework and broke the UI |
+| Fourth | 2015 | 3D, Qt with Data Visualization, Linux, C++ | Qt yanked its Data Visualization out of Open Source. |
+| Fifth | 2026 | 3D, Raylib, Haskell | Like Babylon 5, this one should stick. Fingers crossed! |
 
-- First – Created it for the first time, inspired by a fellow colleague Chris Green, graphics engineer.
+- Zeroth – did a Gravity Well Simulator back when I was 15 On the Apple II A long time ago, after having mastered Calculus 2 years before, and also having re-invented Euler Integration, as well as the vector math. Doing vectors and numerical methods on the Apple II in AppleSoft BASIC? Yes, I was insane! No fractals back then.
+
+  I think Mandelbrot around that time or a little later was still developing the understanding of Fractals amidst crude raster printer printouts on paper. He later published an article in 1980. And it had nothing to do with gravitation.
+
+- First – Created it for the first time, inspired by a fellow colleague Chris Green, graphics engineer at Commodore Amiga.
 
 - Second – Commodore had closed its doors and so I jumped on to Windows NT, which came out around the same time. MFC's later releases broke the GUI work I had already done.
 
@@ -36,17 +40,19 @@ The parallels between this and Babylon 5 is too striking. Babylons 1-3 met with 
 
 Put a few stars in space. Release a particle at rest at some point near them and let Newtonian gravity move it, one small time step after another. Most particles fall in, sling around the stars, and either stay bound or are flung out past an *escape radius*. Count how many steps each one takes to escape, for every starting point in a 3D grid: that field of escape times is the Mitchell Gravity Set. Its boundaries are fractal, as chaotic as the slingshots that make them.
 
-Each step is the semi-implicit Euler method. For a particle at position $\mathbf{p}$ with velocity $\mathbf{v}$, among stars of mass $m_i$ at $\mathbf{s}_i$:
+Each step is the semi-implicit Euler method. For a particle at position $`\mathbf{p}`$ with velocity $`\mathbf{v}`$, among stars of mass $`m_i`$ at $`\mathbf{s}_i`$:
 
-$$\mathbf{a} = \sum_i \frac{-G\, m_i\, (\mathbf{p} - \mathbf{s}_i)}{|\mathbf{p} - \mathbf{s}_i|^3}, \qquad
+``` math
+\mathbf{a} = \sum_i \frac{-G\, m_i\, (\mathbf{p} - \mathbf{s}_i)}{|\mathbf{p} - \mathbf{s}_i|^3}, \qquad
      \mathbf{v} \leftarrow \mathbf{v} + \Delta t\, \mathbf{a}, \qquad
-     \mathbf{p} \leftarrow \mathbf{p} + \Delta t\, \mathbf{v}$$
+     \mathbf{p} \leftarrow \mathbf{p} + \Delta t\, \mathbf{v}
+```
 
-The cube in the denominator is not a mistake: the numerator is a vector of length $r$, so one power of $r$ only turns it into a unit vector, and what is left falls off as the inverse square.
+The cube in the denominator is not a mistake: the numerator is a vector of length $`r`$, so one power of $`r`$ only turns it into a unit vector, and what is left falls off as the inverse square.
 
 Two more things are recorded for each starting point:
 
-- *Fractional escape time.* When the particle crosses the escape radius during step $n$, the code interpolates where in that step it crossed, from its distance before and after, giving a value between $n - 1$ and $n$. Neighbouring points then get neighbouring values, and the set's shapes come out smooth instead of terraced. Points that never escape score the iteration limit; points that start outside the radius score 0.
+- *Fractional escape time.* When the particle crosses the escape radius during step $`n`$, the code interpolates where in that step it crossed, from its distance before and after, giving a value between $`n - 1`$ and $`n`$. Neighbouring points then get neighbouring values, and the set's shapes come out smooth instead of terraced. Points that never escape score the iteration limit; points that start outside the radius score 0.
 - *Closest star.* Which star the particle passed closest to on its way. That splits space into one basin per star, and the borders between basins are as fractal as the escape times.
 
 Stars can have negative mass, which repels.
@@ -55,7 +61,7 @@ Stars can have negative mass, which repels.
 
 On Arch Linux, from the AUR:
 
-``` fish
+```
 aura -A mitchell-gravity-set
 ```
 
@@ -63,7 +69,7 @@ Then run `mgs`. It opens two windows: the config window and the MGS window.
 
 On a laptop with hybrid graphics (an Intel chip plus an NVIDIA card), programs run on the Intel chip unless told otherwise. The set is computed on the graphics card, so run it on the NVIDIA one:
 
-``` fish
+```
 aura -S nvidia-prime
 prime-run mgs
 ```
@@ -72,7 +78,7 @@ The terminal shows raylib's `INFO: GL: Renderer:` line at start-up, naming the c
 
 On any Linux, from [Hackage](https://hackage.haskell.org/package/mitchell-gravity-set), with GHC and cabal-install and the X11 and OpenGL development libraries (listed under Building from source):
 
-``` fish
+```
 cabal update
 cabal install mitchell-gravity-set
 ```
@@ -85,7 +91,7 @@ The library alone (the pure compute core, the `MGS.*` modules) can be used from 
 
 GHC 9.4 or later and cabal-install. h-raylib bundles raylib and raygui, but needs the X11 and OpenGL development libraries. On Arch:
 
-``` fish
+```
 aura -S ghc cabal-install mesa libx11 libxrandr libxi libxcursor libxinerama libxext
 cabal update
 make          # build
@@ -203,7 +209,7 @@ The dialogue lists the states in `~/.local/share/mitchell-gravity-set/states/`; 
 
 To start from a saved state:
 
-``` fish
+```
 mgs ~/.local/share/mitchell-gravity-set/states/my-favourite.yaml
 ```
 
@@ -232,21 +238,21 @@ The files are meant to be read and edited by hand: vectors are `[x, y, z]`, angl
 - Volume mode draws three stacks of textured slices, one across each axis, using the stack most nearly facing the camera. Slices are added up in a half-float buffer (an 8-bit screen would round away the faint glow of fine grids) and put on screen with exposure and tone mapping. Escape-time slices hold data, not colours, and a shader applies the ramp as they are drawn, so palette changes need no recomputation.
 - Surfaces are packed per grid layer straight into the GPU's vertex format, and handed over one surface at a time to keep memory down.
 
-| Module               | What it does                                              |
-|----------------------|-----------------------------------------------------------|
-| `MGS.Vec`            | 3D vectors, ray-sphere intersection                       |
-| `MGS.Physics`        | stars, gravity, the Euler step, escape time, closest star |
-| `MGS.Field`          | the field grid, `renderField`, `smoothField`              |
-| `MGS.March`          | marching tetrahedra, iso-surfaces                         |
-| `MGS.Surface`        | render jobs, surface levels, refinement passes            |
-| `MGS.Arrangements`   | stars on the Platonic solids                              |
-| `MGS.Simulation`     | the star view's state, the arrows, star picking           |
-| `MGS.Config`         | constants                                                 |
-| `app/Main.hs`        | the config window                                         |
-| `app/SurfaceView.hs` | the MGS window                                            |
-| `app/GpuField.hs`    | the field on the GPU                                      |
-| `app/Gfx.hs`         | everything that touches h-raylib                          |
-| `app/Palette.hs`     | colours and ramps                                         |
+| Module | What it does |
+|----|----|
+| `MGS.Vec` | 3D vectors, ray-sphere intersection |
+| `MGS.Physics` | stars, gravity, the Euler step, escape time, closest star |
+| `MGS.Field` | the field grid, `renderField`, `smoothField` |
+| `MGS.March` | marching tetrahedra, iso-surfaces |
+| `MGS.Surface` | render jobs, surface levels, refinement passes |
+| `MGS.Arrangements` | stars on the Platonic solids |
+| `MGS.Simulation` | the star view's state, the arrows, star picking |
+| `MGS.Config` | constants |
+| `app/Main.hs` | the config window |
+| `app/SurfaceView.hs` | the MGS window |
+| `app/GpuField.hs` | the field on the GPU |
+| `app/Gfx.hs` | everything that touches h-raylib |
+| `app/Palette.hs` | colours and ramps |
 
 See `ChangeLog.org` for what changed in each release.
 
