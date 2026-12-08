@@ -117,8 +117,15 @@
    make          # build
    make test     # run the tests
    make run      # build and run (make run-gpu: the same under prime-run)
-   make install  # copy mgs to ~/.local/bin
+   make install  # copy mgs to ~/.local/bin, with a menu entry and icon
    #+end_src
+   =make install= also puts the menu entry and the icon (eight sizes,
+   16 to 512 pixels) under =~/.local/share=, so app launchers list
+   Mitchell Gravity Set; =make install-desktop= does just that part,
+   and =make uninstall= takes all of it away again. The AUR package
+   installs the same under =/usr/share=. The windows show the icon too,
+   for taskbars and window switchers that use the window's own icon.
+
    =make help= lists every target, including the release and AUR ones.
 
 ** Using it

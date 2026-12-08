@@ -52,7 +52,7 @@ INSTALL_FLAGS := --installdir=$(INSTALL_DIR) \
                  --overwrite-policy=always
 
 .DEFAULT_GOAL := build
-.PHONY: help version deps build run run-gpu test check install install-hackage uninstall \
+.PHONY: help version deps build run run-gpu test check install install-desktop install-hackage uninstall \
         readme readme-check dist tag tag-push \
         changelog sdist upload-candidate publish docs-candidate docs-publish \
         aur-prepare aur-check aur-test aur-publish release \
@@ -86,10 +86,29 @@ test: ## Run the test suite
 check: ## cabal check (package metadata)
 	cabal check
 
-install: ## Install mgs to ~/.local/bin (or INSTALL_DIR=...)
+install: install-desktop ## Install mgs to ~/.local/bin (or INSTALL_DIR=...), with its menu entry and icon
 	@mkdir -p $(INSTALL_DIR)
 	cabal install exe:$(EXE_NAME) $(INSTALL_FLAGS)
 	@echo "Installed $(INSTALL_DIR)/$(EXE_NAME)"
+
+# The menu entry and icons, under $(PREFIX)/share. The installed entry
+# runs mgs by its full path, as launchers don't always have ~/.local/bin
+# on their PATH.
+DATA_DIR     ?= $(PREFIX)/share
+ICON_SIZES   := 16 24 32 48 64 128 256 512
+DESKTOP_FILE := mitchell-gravity-set.desktop
+
+install-desktop: ## Install the menu entry and icons to ~/.local/share
+	@mkdir -p $(DATA_DIR)/applications
+	sed 's|^Exec=mgs|Exec=$(INSTALL_DIR)/$(EXE_NAME)|' packaging/$(DESKTOP_FILE) \
+	  > $(DATA_DIR)/applications/$(DESKTOP_FILE)
+	@for s in $(ICON_SIZES); do \
+	  install -Dm644 packaging/icons/hicolor/$${s}x$${s}/apps/mitchell-gravity-set.png \
+	    $(DATA_DIR)/icons/hicolor/$${s}x$${s}/apps/mitchell-gravity-set.png; \
+	done
+	@if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -t $(DATA_DIR)/icons/hicolor; fi
+	@if command -v update-desktop-database >/dev/null; then update-desktop-database -q $(DATA_DIR)/applications; fi
+	@echo "Installed the menu entry and icons under $(DATA_DIR)"
 
 # Built outside this tree (from /tmp) so cabal fetches the release from
 # Hackage, not the local package; the allow-newer is for GHC 9.14+.
@@ -100,8 +119,12 @@ install-hackage: ## Install the released mgs from Hackage to ~/.local/bin
 	  --allow-newer=h-raylib:template-haskell
 	@echo "Installed $(INSTALL_DIR)/$(EXE_NAME) from Hackage"
 
-uninstall: ## Remove the installed mgs
+uninstall: ## Remove the installed mgs, its menu entry and icons
 	rm -f $(INSTALL_DIR)/$(EXE_NAME)
+	rm -f $(DATA_DIR)/applications/$(DESKTOP_FILE)
+	@for s in $(ICON_SIZES); do \
+	  rm -f $(DATA_DIR)/icons/hicolor/$${s}x$${s}/apps/mitchell-gravity-set.png; \
+	done
 
 # -------------------------------------------------------------- README -------
 # GitHub shows .github/README.md in preference to README.org.

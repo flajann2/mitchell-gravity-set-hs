@@ -92,13 +92,17 @@ module Gfx
 
 import Control.Monad (forM, forM_, when)
 import Data.List (intercalate)
+import System.Directory (XdgDirectory (XdgData), doesFileExist, getXdgDirectory)
+import System.Environment (lookupEnv)
+import System.FilePath ((</>))
 import qualified Data.Vector.Storable as VS
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (fromBool)
 import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (sizeOf)
 import Raylib.Core
-  ( beginBlendMode
+  ( setWindowIcon
+  , beginBlendMode
   , beginShaderMode
   , beginTextureMode
   , endShaderMode
@@ -141,7 +145,7 @@ import Raylib.Core.Shapes
   , drawRectangleLinesEx
   )
 import Raylib.Core.Text (drawText)
-import Raylib.Core.Textures (drawTexturePro, drawTextureRec)
+import Raylib.Core.Textures (drawTexturePro, drawTextureRec, loadImage)
 -- Imported whole: in h-raylib 5.5 Vector2/Vector3 are pattern synonyms,
 -- so an explicit import list would need PatternSynonyms syntax.
 import Raylib.Types
@@ -202,11 +206,33 @@ runWindow w h title initial step = do
     -- reach out to the escape radius (up to 1000 from the centre) and the
     -- camera can back off to 5000, so push the far plane well out
     rlSetClipPlanes 1 20000
+    setAppIcon
     s0 <- initial window
     let loop s = do
           done <- windowShouldClose
           if done then pure () else step window s >>= loop
     loop s0
+
+-- | Give the window the app icon, for taskbars and window switchers
+-- that use the window's own icon rather than the desktop file's. Looks
+-- where the icon gets installed (~/.local/share, then the system data
+-- folders), then in the source tree (for cabal run); without one, the
+-- window keeps the default icon.
+setAppIcon :: IO ()
+setAppIcon = do
+  local <- getXdgDirectory XdgData ""
+  dirs <- maybe ["/usr/local/share", "/usr/share"] splitColons <$> lookupEnv "XDG_DATA_DIRS"
+  let rel = "icons/hicolor/256x256/apps/mitchell-gravity-set.png"
+      candidates = map (</> rel) (local : dirs) ++ ["packaging" </> rel]
+  found <- filterM' doesFileExist candidates
+  case found of
+    (path : _) -> loadImage path >>= setWindowIcon
+    [] -> pure ()
+  where
+    splitColons s = case break (== ':') s of
+      (a, []) -> [a | not (null a)]
+      (a, _ : rest) -> [a | not (null a)] ++ splitColons rest
+    filterM' p = fmap concat . mapM (\x -> (\ok -> [x | ok]) <$> p x)
 
 frame :: Color -> IO a -> IO a
 frame bg body = drawing (clearBackground bg >> body)
