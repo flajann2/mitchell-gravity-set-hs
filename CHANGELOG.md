@@ -1,5 +1,9 @@
 # Changelog for mitchell-gravity-set
 
+## 0.2.2.2 – 2026-12-08
+
+- An app icon: a slice through the tetrahedral set, coloured by closest star (`packaging/icons/`, 16 to 512 pixels, rendered by `packaging/icons/RenderIcon.hs`). The desktop entry uses it, the AUR package and `make install` (new `make install-desktop`) install it with the menu entry, and every window sets it as its own icon.
+
 ## 0.2.2.0 – 2026-12-08
 
 - Save and load the whole state as YAML (Save state / Load state in the config window, Ctrl+S / Ctrl+O, or `mgs FILE`): stars, field, settings, both windows' cameras, and the MGS window's zoom regions, zoom box, colours and 2D slice. New library module `MGS.State`; the config window now sends the MGS window `ToRenderer` messages (jobs, and requests to save or take on a view). New dependencies: aeson, bytestring, text and yaml in the library, time in mgs.
