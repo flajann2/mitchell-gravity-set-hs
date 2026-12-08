@@ -195,6 +195,20 @@ It too starts coarse and sharpens: at 1/4 and then full resolution on the graphi
 
 In Volume mode, By escape, edits show on the volume as you make them. The ramp is saved to `~/.config/mitchell-gravity-set/escape-ramp.txt` and loaded at start; delete that file to go back to the defaults.
 
+### Saving and loading the state
+
+**Save state** (top left of the config window, or `Ctrl+S` there) saves everything to a YAML file: the stars and field, the simulation and render settings, the config window's camera, and, when the MGS window is open, its camera, zoom regions (with their turns), zoom box, brightness, toggles, colour ramp and 2D slice, and, when the slice window is open, where you have zoomed and panned to in it and its colouring. **Load state** (`Ctrl+O`) brings it all back, opening the MGS window (and the slice window) if need be, and recomputes the zoomed field.
+
+The dialogue lists the states in `~/.local/share/mitchell-gravity-set/states/`; click one to fill in its name. A bare name is saved there (`.yaml` is added if it has no extension); a name with a slash is a path, with `~` for your home. Click the name box to type in it, and again (or Enter) to stop.
+
+To start from a saved state:
+
+```
+mgs ~/.local/share/mitchell-gravity-set/states/my-favourite.yaml
+```
+
+The files are meant to be read and edited by hand: vectors are `[x, y, z]`, angles are in radians, colours are red, green and blue from 0 to 1, and a zoom region's `axes` are where its x, y and z axes point (they are squared up again when loaded). Anything left out of `mgs-window` takes its default. A note at the bottom of the 3D view says whether a save or load worked, and why not if not.
+
 ### Getting good pictures
 
 - The defaults (delta T 1.0, 300 iterations, escape radius 200) show the set straight away. At small time steps (0.1 and below) almost nothing released at rest ever escapes, and there is little to see.

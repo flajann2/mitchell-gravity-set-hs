@@ -1,6 +1,6 @@
 * Changelog for mitchell-gravity-set
 
-** Unreleased
+** 0.2.2.0 -- 2026-12-08
 
    + Save and load the whole state as YAML (Save state / Load state in
      the config window, Ctrl+S / Ctrl+O, or =mgs FILE=): stars, field,

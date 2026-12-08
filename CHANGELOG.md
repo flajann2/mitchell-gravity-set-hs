@@ -1,5 +1,10 @@
 # Changelog for mitchell-gravity-set
 
+## 0.2.2.0 – 2026-12-08
+
+- Save and load the whole state as YAML (Save state / Load state in the config window, Ctrl+S / Ctrl+O, or `mgs FILE`): stars, field, settings, both windows' cameras, and the MGS window's zoom regions, zoom box, colours and 2D slice. New library module `MGS.State`; the config window now sends the MGS window `ToRenderer` messages (jobs, and requests to save or take on a view). New dependencies: aeson, bytestring, text and yaml in the library, time in mgs.
+- The saved state includes the slice window's own zoom, pan and colouring (`slice-window` in the YAML). The slice window keeps them in a small file in the temporary folder for the MGS window to read when saving, and a loaded state sends them back with the slice.
+
 ## 0.2.1.0 – 2026-12-07
 
 - Turn and size the zoom box and the 2D slice: Ctrl with the mouse turns, Ctrl with the wheel or a middle drag sizes (add Shift for the slice). Turned zoom regions are computed by turning the stars into the region's frame, so the field stays an axis-aligned grid; surfaces and volumes are drawn turned back. New library module `MGS.Rotation`.
