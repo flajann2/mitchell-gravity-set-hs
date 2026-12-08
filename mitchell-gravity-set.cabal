@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               mitchell-gravity-set
-version:            0.2.2.0
+version:            0.2.2.1
 synopsis:           The Mitchell Gravity Set, a 3D fractal from Newtonian gravity
 description:
   Computes and interactively explores the Mitchell Gravity Set. Particles

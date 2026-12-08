@@ -1,6 +1,6 @@
 * Changelog for mitchell-gravity-set
 
-** Unreleased
+** 0.2.2.1 -- 2026-12-08
 
    + An app icon: a slice through the tetrahedral set, coloured by
      closest star (=packaging/icons/=, 16 to 512 pixels, rendered by
