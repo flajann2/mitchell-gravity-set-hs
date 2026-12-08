@@ -62,7 +62,7 @@ import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
 import GHC.Clock (getMonotonicTime)
 import GHC.Float (castFloatToWord32)
-import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getTemporaryDirectory, getXdgDirectory, renameFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getTemporaryDirectory, getXdgDirectory, removeFile, renameFile)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.FilePath (takeDirectory, (</>))
 import System.Environment (getExecutablePath)
@@ -1007,6 +1007,9 @@ applyView st wv v = do
           , vSliceDirty = False
           }
   v'' <- restart st v'
+  putStrLn $
+    "MGS: loaded view"
+      ++ maybe "" (\s -> "; slice window to start at width " ++ show (2 * spHalf (swPlane s))) (wvSliceWindow wv)
   if isJust (wvSlice wv) then sendSliceAt (wvSliceWindow wv) v'' else pure v''
 
 -- | Show a message in the status area for a few seconds.
@@ -1234,7 +1237,11 @@ spawnSliceWindow = do
   case r of
     Right (Just h, _, _, ph) -> do
       hSetBuffering h LineBuffering
-      void (forkIO (void (waitForProcess ph)))
+      -- once it closes, its saved view is stale: remove it, so a save
+      -- doesn't record a slice window that isn't there
+      void . forkIO $ do
+        void (waitForProcess ph)
+        void (try (removeFile state) :: IO (Either IOException ()))
       pure (Just h)
     Right _ -> pure Nothing
     Left (_ :: IOException) -> pure Nothing

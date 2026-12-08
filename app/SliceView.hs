@@ -32,7 +32,7 @@ import qualified Data.Vector.Unboxed as VU
 import Data.Word (Word32, Word8)
 import System.Directory (renameFile)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
-import System.IO (hIsEOF, stdin)
+import System.IO (hIsEOF, hPutStrLn, stderr, stdin)
 import System.Posix.Process (exitImmediately, getParentProcessID)
 import Text.Printf (printf)
 
@@ -62,6 +62,8 @@ data Shared = Shared
   , statePath :: Maybe FilePath
   -- ^ where to keep 'SliceWindowState' up to date, for the MGS window
   -- to save
+  , takenJob :: IORef Int
+  -- ^ the newest job the frame loop has taken
   }
 
 data View = View
@@ -105,7 +107,7 @@ data GpuPasses = GpuPasses
 -- and colouring) written there, so a saved state can include it.
 sliceMain :: Maybe FilePath -> IO ()
 sliceMain path = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> pure path
+  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> pure path <*> newIORef 0
   void (forkIO (reader st))
   void (forkIO (watchdog st))
   runWindow 820 820 "MGS 2D slice" (\_ -> initial) (stepView st)
@@ -123,9 +125,23 @@ reader st = loop `catch` \(_ :: IOException) -> writeIORef (inputClosed st) True
         then writeIORef (inputClosed st) True
         else do
           line <- getLine
+          taken <- readIORef (takenJob st)
           forM_ (decodeSliceJob line) $ \job ->
             atomicModifyIORef' (latestJob st) $ \old ->
-              (Just (maybe 1 ((+ 1) . fst) old, job), ())
+              let jid = maybe 1 ((+ 1) . fst) old
+                  -- only the newest job is kept, so a loaded view must not
+                  -- be lost to a plain resend of the same slice that
+                  -- arrives before the frame loop took it (a new window
+                  -- takes a moment to start)
+                  carried = case old of
+                    Just (oid, oj)
+                      | oid > taken
+                      , Nothing <- sjStartAt job
+                      , Just s <- sjStartAt oj
+                      , sjPlane oj == sjPlane job ->
+                          job {sjStartAt = Just s}
+                    _ -> job
+               in (Just (jid, carried), ())
           loop
 
 -- | As in the surface window: leave if our parent goes, or if stdin has
@@ -183,6 +199,15 @@ stepView st window v0 = do
   -- a new slice from the surface window replaces whatever is shown;
   -- the same plane again (new stars or colours) keeps any zoom made here
   latest <- readIORef (latestJob st)
+  forM_ latest $ \(jid, job) -> when (jid /= vSeen v0) $ do
+    writeIORef (takenJob st) jid
+    hPutStrLn stderr $ case sjStartAt job of
+      Just s ->
+        "MGS slice: starting at the saved view, centre "
+          ++ show (spCentre (swPlane s)) ++ ", width " ++ show (2 * spHalf (swPlane s))
+      Nothing
+        | fmap sjPlane (vJob v0) == Just (sjPlane job) -> "MGS slice: same slice again, keeping this view"
+        | otherwise -> "MGS slice: new slice, width " ++ show (2 * spHalf (sjPlane job))
   let v1 = case latest of
         Just (jid, job)
           | jid /= vSeen v0 ->
