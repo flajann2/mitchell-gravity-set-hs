@@ -117,6 +117,8 @@ data WindowView = WindowView
   , wvRamp :: [(Double, Double, Double)]
   -- ^ the escape-time colour ramp, red green blue 0 .. 1
   , wvSlice :: Maybe SlicePlane
+  , wvSliceWindow :: Maybe SliceWindowState
+  -- ^ the slice window's own zoom, pan and colouring, if it was open
   }
   deriving (Eq, Show, Read)
 
@@ -197,6 +199,8 @@ keyOrder =
   , "show-stars"
   , "colour-ramp"
   , "slice"
+  , "slice-window"
+  , "view"
   , "u"
   , "v"
   ]
@@ -323,7 +327,7 @@ instance ToJSON RenderSettings where
   toJSON r =
     object
       [ "mode" .= (if rsMode r == Volume then "volume" else "surfaces" :: T.Text)
-      , "colouring" .= (if rsColouring r == ByEscape then "escape-time" else "closest-star" :: T.Text)
+      , "colouring" .= colouringName (rsColouring r)
       , "surfaces" .= rsSurfaces r
       , "detail" .= rsDetail r
       , "smoothing" .= rsSmoothing r
@@ -334,7 +338,7 @@ instance FromJSON RenderSettings where
   parseJSON = withObject "render" $ \o ->
     RenderSettings
       <$> (o .: "mode" >>= modeP)
-      <*> (o .: "colouring" >>= colourP)
+      <*> (o .: "colouring" >>= parseColouring)
       <*> o .: "surfaces"
       <*> o .: "detail"
       <*> o .: "smoothing"
@@ -344,10 +348,15 @@ instance FromJSON RenderSettings where
       modeP "volume" = pure Volume
       modeP "surfaces" = pure Surfaces
       modeP m = fail ("unknown mode " ++ show m ++ " (volume or surfaces)")
-      colourP :: T.Text -> Parser Colouring
-      colourP "escape-time" = pure ByEscape
-      colourP "closest-star" = pure ByStar
-      colourP c = fail ("unknown colouring " ++ show c ++ " (escape-time or closest-star)")
+
+colouringName :: Colouring -> T.Text
+colouringName ByEscape = "escape-time"
+colouringName ByStar = "closest-star"
+
+parseColouring :: T.Text -> Parser Colouring
+parseColouring "escape-time" = pure ByEscape
+parseColouring "closest-star" = pure ByStar
+parseColouring c = fail ("unknown colouring " ++ show c ++ " (escape-time or closest-star)")
 
 instance ToJSON CamState where
   toJSON c = object ["yaw" .= csYaw c, "pitch" .= csPitch c, "distance" .= csDistance c]
@@ -397,6 +406,7 @@ instance ToJSON WindowView where
       , "show-stars" .= wvShowStars w
       , "colour-ramp" .= [[r, g, b] | (r, g, b) <- wvRamp w]
       , "slice" .= fmap sliceJ (wvSlice w)
+      , "slice-window" .= fmap sliceWindowJ (wvSliceWindow w)
       ]
     where
       sliceJ p =
@@ -405,6 +415,11 @@ instance ToJSON WindowView where
           , "u" .= v3J (spU p)
           , "v" .= v3J (spV p)
           , "half-side" .= spHalf p
+          ]
+      sliceWindowJ s =
+        object
+          [ "view" .= sliceJ (swPlane s)
+          , "colouring" .= fmap colouringName (swColouring s)
           ]
 
 instance FromJSON WindowView where
@@ -421,7 +436,12 @@ instance FromJSON WindowView where
       <*> o .:? "show-stars" .!= True
       <*> (o .:? "colour-ramp" .!= [] >>= mapM rgb)
       <*> (traverse sliceP =<< o .:? "slice")
+      <*> (traverse sliceWindowP =<< o .:? "slice-window")
     where
+      sliceWindowP = withObject "slice window" $ \s ->
+        SliceWindowState
+          <$> (s .: "view" >>= sliceP)
+          <*> (traverse parseColouring =<< s .:? "colouring")
       rgb :: [Double] -> Parser (Double, Double, Double)
       rgb [r, g, b] = pure (r, g, b)
       rgb _ = fail "a colour needs three numbers: [red, green, blue], each 0 to 1"

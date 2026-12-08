@@ -100,7 +100,8 @@ main = do
   args <- getArgs
   case args of
     ["--render"] -> surfaceMain
-    ["--slice"] -> sliceMain
+    ["--slice"] -> sliceMain Nothing
+    ["--slice", path] -> sliceMain (Just path)
     [path] | not ("--" `isPrefixOf` path) -> start (Just path)
     _ -> start Nothing
   where

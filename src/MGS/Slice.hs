@@ -9,6 +9,7 @@
 module MGS.Slice
   ( SlicePlane (..)
   , SliceJob (..)
+  , SliceWindowState (..)
   , planeFacing
   , planePoint
   , planeCorners
@@ -45,6 +46,18 @@ data SliceJob = SliceJob
   , sjColouring :: Colouring
   , sjRamp :: String
   -- ^ the escape-time colour ramp, as 'Palette.showRamp' writes it
+  , sjStartAt :: Maybe SliceWindowState
+  -- ^ where the slice window should be (its own zoom and pan within the
+  -- slice, and colouring), when loading a saved state; normally Nothing
+  }
+  deriving (Eq, Show, Read)
+
+-- | What the slice window shows beyond the slice it was sent: the part
+-- of the plane after its own zooming and panning, and its colouring if
+-- switched with M. It writes this to a file for the MGS window to save.
+data SliceWindowState = SliceWindowState
+  { swPlane :: SlicePlane
+  , swColouring :: Maybe Colouring
   }
   deriving (Eq, Show, Read)
 

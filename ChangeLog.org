@@ -10,6 +10,10 @@
      =ToRenderer= messages (jobs, and requests to save or take on a
      view). New dependencies: aeson, bytestring, text and yaml in the
      library, time in mgs.
+   + The saved state includes the slice window's own zoom, pan and
+     colouring (=slice-window= in the YAML). The slice window keeps them
+     in a small file in the temporary folder for the MGS window to read
+     when saving, and a loaded state sends them back with the slice.
 
 ** 0.2.1.0 -- 2026-12-07
 

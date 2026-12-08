@@ -357,6 +357,7 @@ main = hspec $ do
                     , wvShowStars = True
                     , wvRamp = [(0, 0, 0.2), (1, 0.5, 0.25), (1, 1, 1)]
                     , wvSlice = Just (SlicePlane (V3 1 1 1) (V3 1 0 0) (V3 0 1 0) 7)
+                    , wvSliceWindow = Just (SliceWindowState (SlicePlane (V3 2 1 1) (V3 1 0 0) (V3 0 1 0) 0.5) (Just ByStar))
                     }
             }
     it "comes back the same through YAML" $
@@ -404,7 +405,7 @@ main = hspec $ do
             z = zoomPlaneAt 8 a b plane
          in approxV (planePoint z a b) (planePoint plane a b) && approx (spHalf z) 5
     it "round-trips through its text form" $ do
-      let job = SliceJob stars fp0 plane ByStar "x"
+      let job = SliceJob stars fp0 plane ByStar "x" (Just (SliceWindowState plane Nothing))
       decodeSliceJob (encodeSliceJob job) `shouldBe` Just job
 
   describe "MGS.March" $ do

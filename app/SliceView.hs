@@ -22,7 +22,7 @@
 module SliceView (sliceMain) where
 
 import Control.Concurrent (MVar, ThreadId, forkIO, killThread, newEmptyMVar, putMVar, threadDelay, tryTakeMVar)
-import Control.Exception (IOException, catch, evaluate)
+import Control.Exception (IOException, catch, evaluate, try)
 import Control.Monad (forM_, void, when)
 import Data.Bits (shiftL, (.|.))
 import Data.IORef
@@ -30,6 +30,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Vector.Storable as VS
 import qualified Data.Vector.Unboxed as VU
 import Data.Word (Word32, Word8)
+import System.Directory (renameFile)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.IO (hIsEOF, stdin)
 import System.Posix.Process (exitImmediately, getParentProcessID)
@@ -58,6 +59,9 @@ data Shared = Shared
   { latestJob :: IORef (Maybe (Int, SliceJob))
   , inputClosed :: IORef Bool
   , passes :: MVar Pass
+  , statePath :: Maybe FilePath
+  -- ^ where to keep 'SliceWindowState' up to date, for the MGS window
+  -- to save
   }
 
 data View = View
@@ -97,9 +101,11 @@ data GpuPasses = GpuPasses
   , gpCurrent :: Maybe (Int, SliceRun)
   }
 
-sliceMain :: IO ()
-sliceMain = do
-  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar
+-- | Run the slice window. With a path, it keeps its current view (plane
+-- and colouring) written there, so a saved state can include it.
+sliceMain :: Maybe FilePath -> IO ()
+sliceMain path = do
+  st <- Shared <$> newIORef Nothing <*> newIORef False <*> newEmptyMVar <*> pure path
   void (forkIO (reader st))
   void (forkIO (watchdog st))
   runWindow 820 820 "MGS 2D slice" (\_ -> initial) (stepView st)
@@ -184,8 +190,15 @@ stepView st window v0 = do
                in v0
                     { vSeen = jid
                     , vJob = Just job
-                    , vPlane = if samePlane then vPlane v0 else Just (sjPlane job)
-                    , vColouring = if samePlane then vColouring v0 else Nothing
+                    , -- a loaded state says where to be; otherwise a new
+                      -- slice starts afresh and the same one keeps the
+                      -- zoom made here
+                      vPlane = case sjStartAt job of
+                        Just s -> Just (swPlane s)
+                        Nothing -> if samePlane then vPlane v0 else Just (sjPlane job)
+                    , vColouring = case sjStartAt job of
+                        Just s -> swColouring s
+                        Nothing -> if samePlane then vColouring v0 else Nothing
                     , vSize = (0, 0) -- forces a restart below
                     }
         _ -> v0
@@ -278,6 +291,7 @@ restart :: Shared -> View -> (Int, Int) -> IO View
 restart st v size@(w, h) = case (vJob v, vPlane v) of
   (Just job, Just plane) -> do
     mapM_ (void . forkIO . killThread) (vWorker v)
+    writeState st (SliceWindowState plane (vColouring v))
     let rid = vRun v + 1
         colouring = effColouring v job
     if gpuSliceAvailable (vGpu v) && slicePrecise plane w h
@@ -296,6 +310,15 @@ restart st v size@(w, h) = case (vJob v, vPlane v) of
         tid <- forkIO (worker (passes st) rid job colouring plane size)
         pure v {vRun = rid, vWorker = Just tid, vGpuRun = Nothing, vOnGpu = False, vBusy = True, vSize = size}
   _ -> pure v {vSize = size}
+
+-- | Keep the view written for the MGS window: to a side file first, then
+-- renamed, so it never reads half of it.
+writeState :: Shared -> SliceWindowState -> IO ()
+writeState st s = forM_ (statePath st) $ \path -> do
+  r <- try (writeFile (path ++ ".part") (show s) >> renameFile (path ++ ".part") path)
+  case r of
+    Left (_ :: IOException) -> pure ()
+    Right () -> pure ()
 
 -- | Advance graphics-card work by about 12 ms: start the next pass if
 -- none is under way, or compute more of the current one. A finished

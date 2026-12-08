@@ -62,13 +62,14 @@ import Data.Bits (shiftL, (.|.))
 import Data.Word (Word32)
 import GHC.Clock (getMonotonicTime)
 import GHC.Float (castFloatToWord32)
-import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getXdgDirectory, renameFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, getTemporaryDirectory, getXdgDirectory, renameFile)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.FilePath (takeDirectory, (</>))
 import System.Environment (getExecutablePath)
 import System.IO (BufferMode (LineBuffering), Handle, hClose, hFlush, hIsEOF, hPutStrLn, hSetBuffering, stdin)
 import System.Process (CreateProcess (close_fds, std_in), StdStream (CreatePipe), createProcess, proc, waitForProcess)
-import System.Posix.Process (exitImmediately, getParentProcessID)
+import System.Posix.Process (exitImmediately, getParentProcessID, getProcessID)
+import Text.Read (readMaybe)
 import Text.Printf (printf)
 
 import Gfx
@@ -955,6 +956,7 @@ viewState v =
     , wvShowStars = vShowStars v
     , wvRamp = [(fromFloat r, fromFloat g, fromFloat b) | RGB r g b <- vRamp v]
     , wvSlice = vSlice v
+    , wvSliceWindow = Nothing
     }
   where
     cam = vCam v
@@ -964,7 +966,18 @@ viewState v =
 -- renamed, so it never reads half of it.
 writeView :: View -> FilePath -> IO ()
 writeView v path = do
-  r <- try (writeFile (path ++ ".part") (show (viewState v)) >> renameFile (path ++ ".part") path)
+  -- the slice window's own zoom, pan and colouring, while it is open
+  sliceWin <-
+    if isJust (vSliceOut v) && isJust (vSlice v)
+      then do
+        file <- sliceStateFile
+        s <- try (readFile file >>= \t -> length t `seq` pure t)
+        pure $ case s of
+          Right t -> readMaybe t
+          Left (_ :: IOException) -> Nothing
+      else pure Nothing
+  let wv = (viewState v) {wvSliceWindow = sliceWin}
+  r <- try (writeFile (path ++ ".part") (show wv) >> renameFile (path ++ ".part") path)
   case r of
     Left (e :: IOException) -> putStrLn ("MGS: could not write the view for saving: " ++ show e)
     Right () -> pure ()
@@ -994,7 +1007,7 @@ applyView st wv v = do
           , vSliceDirty = False
           }
   v'' <- restart st v'
-  if isJust (wvSlice wv) then sendSlice v'' else pure v''
+  if isJust (wvSlice wv) then sendSliceAt (wvSliceWindow wv) v'' else pure v''
 
 -- | Show a message in the status area for a few seconds.
 note :: String -> View -> View
@@ -1175,9 +1188,14 @@ resendSlice v
 -- it isn't open (or was closed: then the write fails, and we start a
 -- new one and try once more).
 sendSlice :: View -> IO View
-sendSlice v = case (vJob v, vSlice v) of
+sendSlice = sendSliceAt Nothing
+
+-- | 'sendSlice', telling the slice window where to be within the slice
+-- (a loaded state's zoom, pan and colouring there).
+sendSliceAt :: Maybe SliceWindowState -> View -> IO View
+sendSliceAt startAt v = case (vJob v, vSlice v) of
   (Just job, Just plane) -> do
-    let sj = SliceJob (jobStars job) (jobParms job) plane (jobColouring job) (showRamp (vRamp v))
+    let sj = SliceJob (jobStars job) (jobParms job) plane (jobColouring job) (showRamp (vRamp v)) startAt
     out <- maybe spawnSliceWindow (pure . Just) (vSliceOut v)
     ok <- maybe (pure False) (\h -> trySend h sj) out
     if ok
@@ -1198,12 +1216,21 @@ sendSlice v = case (vJob v, vSlice v) of
         Right () -> True
         Left (_ :: IOException) -> False
 
--- | Start the slice window (@mgs --slice@) with a pipe to it.
+-- | Where the slice window keeps its view (zoom, pan, colouring) for
+-- this window to save: one file per MGS window, in the temporary folder.
+sliceStateFile :: IO FilePath
+sliceStateFile = do
+  pid <- getProcessID
+  tmp <- getTemporaryDirectory
+  pure (tmp </> ("mgs-slice-" ++ show pid ++ ".state"))
+
+-- | Start the slice window (@mgs --slice FILE@) with a pipe to it.
 spawnSliceWindow :: IO (Maybe Handle)
 spawnSliceWindow = do
   exe <- getExecutablePath
   -- close_fds: so it sees end-of-input when this window closes
-  r <- try (createProcess (proc exe ["--slice"]) {std_in = CreatePipe, close_fds = True})
+  state <- sliceStateFile
+  r <- try (createProcess (proc exe ["--slice", state]) {std_in = CreatePipe, close_fds = True})
   case r of
     Right (Just h, _, _, ph) -> do
       hSetBuffering h LineBuffering

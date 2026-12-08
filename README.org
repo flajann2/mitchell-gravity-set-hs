@@ -302,7 +302,9 @@
     saves everything to a YAML file: the stars and field, the simulation
     and render settings, the config window's camera, and, when the MGS
     window is open, its camera, zoom regions (with their turns), zoom
-    box, brightness, toggles, colour ramp and 2D slice. *Load state*
+    box, brightness, toggles, colour ramp and 2D slice, and, when the
+    slice window is open, where you have zoomed and panned to in it and
+    its colouring. *Load state*
     (=Ctrl+O=) brings it all back, opening the MGS window (and the
     slice window) if need be, and recomputes the zoomed field.
 
