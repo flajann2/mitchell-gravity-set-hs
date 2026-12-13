@@ -1,0 +1,67 @@
+name: Release
+
+# Pushing a version tag (v0.2.3.0, say) makes a GitHub Release whose
+# notes are that version's section of CHANGELOG.md.
+#
+# Run it by hand (Actions > Release > Run workflow) to make Releases for
+# every existing v* tag that doesn't have one yet; tags that already
+# have a Release are left alone.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # notes for version $1: its "## <version> – <date>" section
+          notes() {
+            awk -v v="$1" '
+              /^## / { if (found) exit; found = ($2 == v) ; next }
+              found  { print }
+            ' CHANGELOG.md | sed -e '/./,$!d'
+          }
+
+          if [ "$EVENT" = push ]; then
+            tags="$REF_NAME"
+          else
+            tags=$(git tag --list 'v*' --sort=version:refname)
+          fi
+          newest=$(git tag --list 'v*' --sort=-version:refname | head -n1)
+
+          for tag in $tags; do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag: already released"
+              continue
+            fi
+            version=${tag#v}
+            body=$(notes "$version")
+            if [ -z "$body" ]; then
+              body="No separate changelog entry for this version; see CHANGELOG.md."
+            fi
+            links="Also on [Hackage](https://hackage.haskell.org/package/mitchell-gravity-set) and the [AUR](https://aur.archlinux.org/packages/mitchell-gravity-set)."
+            latest=false
+            [ "$tag" = "$newest" ] && latest=true
+            printf '%s\n\n%s\n' "$body" "$links" > notes.md
+            gh release create "$tag" --verify-tag \
+              --title "Mitchell Gravity Set $version" \
+              --notes-file notes.md --latest="$latest"
+            echo "$tag: released"
+          done

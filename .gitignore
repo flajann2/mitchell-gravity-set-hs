@@ -2,3 +2,9 @@
 *~
 dist-newstyle/
 /dist/
+
+# Flatpak
+build-flatpak/
+.flatpak-builder/
+*.local.*
+/haskell-sources.yaml
