@@ -15,7 +15,7 @@ jobs:
       matrix:
         ghc: ['9.14.1']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # h-raylib compiles the bundled raylib, which needs the X11 and
       # OpenGL headers (the same list as "Building from source")
