@@ -1468,7 +1468,8 @@ modules:
   - echo '> import Distribution.Simple' >>Setup.txt
   - echo '> main = defaultMain' >>Setup.txt
   - test -e Setup.hs || test -e Setup.lhs || ln -s Setup.txt Setup.lhs
-  - runhaskell Setup configure --prefix=/app --allow-newer=template-haskell "--flags=+detect-platform -disable-lens -examples -ghci -mingw-cross -platform-bsd -platform-linux -platform-mac -platform-nixos -platform-web -platform-windows"
+  - sed -i -E 's/(template-haskell)[[:space:]]*[<>=^][^,]*/\1/' h-raylib.cabal
+  - runhaskell Setup configure --prefix=/app "--flags=+detect-platform -disable-lens -examples -ghci -mingw-cross -platform-bsd -platform-linux -platform-mac -platform-nixos -platform-web -platform-windows"
   - runhaskell Setup build --jobs=$FLATPAK_BUILDER_N_JOBS
   - runhaskell Setup install
   cleanup:

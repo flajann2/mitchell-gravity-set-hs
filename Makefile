@@ -252,10 +252,7 @@ flatpak-sources: ## Regenerate the Flatpak's haskell-sources.yaml from the build
 	cabal build all --dry-run --disable-tests --disable-benchmarks
 	cabal-flatpak generate --dependencies --force $(FLATPAK_ARCH)
 	mv haskell-sources.yaml $(FLATPAK_DIR)/haskell-sources.yaml
-	@# h-raylib caps template-haskell below GHC 9.14's; cabal.project's
-	@# allow-newer doesn't reach the Setup builds in the Flatpak
-	sed -i '/^- name: h-raylib$$/,/Setup configure/ s|Setup configure --prefix=/app|Setup configure --prefix=/app --allow-newer=template-haskell|' \
-	  $(FLATPAK_DIR)/haskell-sources.yaml
+	sed -i -f $(FLATPAK_DIR)/h-raylib-bounds.sed $(FLATPAK_DIR)/haskell-sources.yaml
 
 flatpak-bump: ## Point the Flatpak manifest at $(TAG), and list it in the metainfo
 	@commit=$$(git rev-list -n1 $(TAG)) || { echo "No tag $(TAG); run make tag first."; exit 1; }; \
