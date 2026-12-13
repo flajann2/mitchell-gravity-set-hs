@@ -1,5 +1,7 @@
 # Mitchell Gravity Set, 5th Generation
 
+[![](https://github.com/flajann2/mitchell-gravity-set-hs/actions/workflows/ci.yml/badge.svg)](https://github.com/flajann2/mitchell-gravity-set-hs/actions/workflows/ci.yml) [![](https://img.shields.io/hackage/v/mitchell-gravity-set.svg)](https://hackage.haskell.org/package/mitchell-gravity-set) [![](https://img.shields.io/aur/version/mitchell-gravity-set.svg)](https://aur.archlinux.org/packages/mitchell-gravity-set) [![](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/flajann2/mitchell-gravity-set-hs/blob/master/LICENSE)
+
 ## What does this do?
 
 ![](/docs/images/mgs-01.png) ![](/docs/images/mgs-02.png) ![](/docs/images/mgs-03.png)
@@ -247,12 +249,16 @@ The files are meant to be read and edited by hand: vectors are `[x, y, z]`, angl
 | `MGS.Surface` | render jobs, surface levels, refinement passes |
 | `MGS.Arrangements` | stars on the Platonic solids |
 | `MGS.Simulation` | the star view's state, the arrows, star picking |
+| `MGS.Rotation` | rotations for the turned zoom box and slice |
+| `MGS.Slice` | 2D slices through the set |
+| `MGS.State` | saving and loading the whole state as YAML |
 | `MGS.Config` | constants |
 | `app/Main.hs` | the config window |
 | `app/SurfaceView.hs` | the MGS window |
 | `app/GpuField.hs` | the field on the GPU |
 | `app/Gfx.hs` | everything that touches h-raylib |
 | `app/Palette.hs` | colours and ramps |
+| `app/SliceView.hs` | the slice window |
 
 See `ChangeLog.org` for what changed in each release.
 

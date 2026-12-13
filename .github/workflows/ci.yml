@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: GHC ${{ matrix.ghc }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ghc: ['9.14.1']
+    steps:
+      - uses: actions/checkout@v4
+
+      # h-raylib compiles the bundled raylib, which needs the X11 and
+      # OpenGL headers (the same list as "Building from source")
+      - name: Install X11 and OpenGL development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libx11-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxinerama-dev libxext-dev
+
+      - uses: haskell-actions/setup@v2
+        id: setup
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-version: latest
+          cabal-update: true
+
+      - name: Configure
+        run: cabal configure --enable-tests --test-show-details=direct
+
+      - name: Freeze dependency plan
+        run: cabal freeze
+
+      - name: Restore cabal store
+        uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('cabal.project.freeze') }}
+          restore-keys: ${{ runner.os }}-ghc-${{ matrix.ghc }}-
+
+      - name: Build dependencies
+        run: cabal build all --only-dependencies
+
+      - name: Save cabal store
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Build library, mgs and tests
+        run: cabal build all
+
+      # The tests use only the library (no window or GPU needed)
+      - name: Test
+        run: cabal test all
+
+      - name: cabal check
+        run: cabal check
+
+      - name: Source distribution
+        run: cabal sdist
