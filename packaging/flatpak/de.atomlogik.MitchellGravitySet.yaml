@@ -26,6 +26,7 @@ modules:
   - runhaskell Setup install
   - install -Dm644 de.atomlogik.MitchellGravitySet.metainfo.xml /app/share/metainfo/de.atomlogik.MitchellGravitySet.metainfo.xml
   - install -Dm644 de.atomlogik.MitchellGravitySet.desktop /app/share/applications/de.atomlogik.MitchellGravitySet.desktop
+  - install -Dm644 LICENSE /app/share/licenses/de.atomlogik.MitchellGravitySet/LICENSE
   - |
     for s in 16 24 32 48 64 128 256 512; do
       install -Dm644 packaging/icons/hicolor/${s}x${s}/apps/mitchell-gravity-set.png \

@@ -45,7 +45,8 @@ FLATPAK_ID    := de.atomlogik.MitchellGravitySet
 FLATPAK_DIR   := packaging/flatpak
 FLATPAK_YAML  := $(FLATPAK_DIR)/$(FLATPAK_ID).yaml
 FLATPAK_META  := $(FLATPAK_DIR)/$(FLATPAK_ID).metainfo.xml
-FLATPAK_ARCH  ?= --arch x86_64 --arch aarch64
+FLATPAK_ARCH  ?= --arch x86_64
+FLATHUB_DIR   ?= ../flathub
 FLATPAK_BUILD := build-flatpak
 
 PREFIX        ?= $(HOME)/.local
@@ -65,7 +66,7 @@ INSTALL_FLAGS := --installdir=$(INSTALL_DIR) \
         readme readme-check dist tag tag-push \
         changelog sdist upload-candidate publish docs-candidate docs-publish \
         aur-prepare aur-check aur-test aur-publish release \
-        flatpak-sources flatpak-bump flatpak flatpak-run flatpak-lint \
+        flatpak-sources flatpak-bump flatpak flatpak-run flatpak-lint flathub \
         clean clean-aur distclean
 
 # ---------------------------------------------------------------- info -------
@@ -260,6 +261,7 @@ flatpak-bump: ## Point the Flatpak manifest at $(TAG), and list it in the metain
 	  sed -i -E -e "s/^(    tag: ).*/\1$(TAG)/" -e "s/^(    commit: ).*/\1$$commit/" $(FLATPAK_YAML); \
 	  grep -q 'release version="$(VERSION)"' $(FLATPAK_META) || \
 	    sed -i "s|  <releases>|  <releases>\n    <release version=\"$(VERSION)\" date=\"$$date\"/>|" $(FLATPAK_META); \
+	  sed -i -E "s|(mitchell-gravity-set-hs/)[^/]+(/docs/images/)|\1$(TAG)\2|" $(FLATPAK_META); \
 	  echo "Flatpak manifest -> $(TAG) ($$commit)"
 
 flatpak: ## Build the Flatpak and install it for this user
@@ -268,6 +270,12 @@ flatpak: ## Build the Flatpak and install it for this user
 
 flatpak-run: ## Run the installed Flatpak
 	flatpak run $(FLATPAK_ID) $(ARGS)
+
+flathub: ## Copy the Flathub submission files into $(FLATHUB_DIR) (your flathub/flathub fork)
+	@test -d $(FLATHUB_DIR)/.git || { echo "No git repo at $(FLATHUB_DIR); clone your fork of flathub/flathub there."; exit 1; }
+	cp $(FLATPAK_YAML) $(FLATPAK_META) $(FLATPAK_DIR)/$(FLATPAK_ID).desktop \
+	  $(FLATPAK_DIR)/haskell-sources.yaml $(FLATPAK_DIR)/flathub.json $(FLATHUB_DIR)/
+	@echo "Staged in $(FLATHUB_DIR); commit there and open the PR against the new-pr branch."
 
 flatpak-lint: ## Lint the manifest and metainfo (Flathub's linter)
 	flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest $(FLATPAK_YAML)

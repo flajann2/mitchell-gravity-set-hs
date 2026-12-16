@@ -43,15 +43,22 @@
   </recommends>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/flajann2/mitchell-gravity-set-hs/master/docs/images/mgs-01.png</image>
+      <image>https://raw.githubusercontent.com/flajann2/mitchell-gravity-set-hs/v0.2.2.2/docs/images/mgs-01.png</image>
+      <caption>The config window: four stars on a tetrahedron, with the gravity field drawn as arrows</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/flajann2/mitchell-gravity-set-hs/master/docs/images/mgs-02.png</image>
+      <image>https://raw.githubusercontent.com/flajann2/mitchell-gravity-set-hs/v0.2.2.2/docs/images/mgs-02.png</image>
+      <caption>The set drawn as nested iso-surfaces</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/flajann2/mitchell-gravity-set-hs/master/docs/images/mgs-03.png</image>
+      <image>https://raw.githubusercontent.com/flajann2/mitchell-gravity-set-hs/v0.2.2.2/docs/images/mgs-03.png</image>
+      <caption>Free point masses falling among the stars, drawn as speed-coloured arrows</caption>
     </screenshot>
   </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#8fd8f2</color>
+    <color type="primary" scheme_preference="dark">#1e1840</color>
+  </branding>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.2.2.2" date="2026-12-08"/>
