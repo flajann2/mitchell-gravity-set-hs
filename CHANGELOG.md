@@ -1,5 +1,9 @@
 # Changelog for mitchell-gravity-set
 
+## 0.2.2.3 – 2026-12-16
+
+- Preparations for Flathub release
+
 ## 0.2.2.2 – 2026-12-08
 
 - An app icon: a slice through the tetrahedral set, coloured by closest star (`packaging/icons/`, 16 to 512 pixels, rendered by `packaging/icons/RenderIcon.hs`). The desktop entry uses it, the AUR package and `make install` (new `make install-desktop`) install it with the menu entry, and every window sets it as its own icon.
